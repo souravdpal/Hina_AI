@@ -18,6 +18,7 @@ function cacheableSettings(settings: ChatSettings): ChatSettings {
     speechApiKey: "",
     transcriptionApiKey: "",
     searchApiKey: "",
+    personaPrompt: "",
   };
 }
 

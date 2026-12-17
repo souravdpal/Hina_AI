@@ -68,6 +68,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   temperature: 0.7,
   maxTokens: 2048,
   systemPrompt: "",
+  personaPrompt: "",
   speechProvider: "freellm",
   speechApiUrl: "https://api.openai.com/v1/audio/speech",
   speechApiKey: "",
@@ -112,6 +113,8 @@ export function normalizeChatSettings(
         : DEFAULT_CHAT_SETTINGS.maxTokens,
     systemPrompt:
       typeof incoming.systemPrompt === "string" ? incoming.systemPrompt : "",
+    personaPrompt:
+      typeof incoming.personaPrompt === "string" ? incoming.personaPrompt.slice(0, 30_000) : "",
     speechProvider: incoming.speechProvider === "kokoro" || incoming.speechProvider === "browser" ? incoming.speechProvider : "freellm",
     speechApiUrl: typeof incoming.speechApiUrl === "string" && incoming.speechApiUrl.trim() ? incoming.speechApiUrl : DEFAULT_CHAT_SETTINGS.speechApiUrl,
     speechApiKey: typeof incoming.speechApiKey === "string" ? incoming.speechApiKey : "",

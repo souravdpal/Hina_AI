@@ -25,6 +25,8 @@ The runner prefers port `3000`. If that port is occupied or reserved, it selects
 
 Sign in and open Settings to configure the chat model endpoint and credentials. Search and image-search providers can also be configured there or with the provider environment variables used by the server.
 
+Set Hina's identity and voice in Settings → Hina Persona. It is stored with the signed-in account's local settings instead of a repository prompt file.
+
 Set `JWT_SECRET` (or `AUTH_SECRET`) to a long, random value before exposing the app outside a local development environment. The current code includes a development fallback, so deployments must set a secret explicitly. Keep `.env` files, API keys, logs, and database files out of commits.
 
 Install Python skill dependencies into the Python environment used by the app:

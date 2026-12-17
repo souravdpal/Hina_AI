@@ -32,7 +32,7 @@ Keep shared request and event contracts in `interface/` aligned with both the ro
 | Local setup and process management | `hina.sh` |
 | Container image and entrypoint | `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` |
 | Shared TypeScript contracts | `interface/` |
-| Persona and mode prompts | `lib/ai/workplace/` |
+| Account persona and mode prompts | Settings → Hina Persona; `lib/ai/workplace/modes/` |
 | Skill bridge, helpers, and skill folders | `skills/` |
 | Local Python dependencies | `requirements.txt` |
 
@@ -45,6 +45,7 @@ Use `skills/gui.py` helpers for streamed progress and UI artifacts. Keep those e
 ## Data and credentials
 
 - `data/` contains the SQLite database, user uploads, and generated outputs. It is local runtime data and must not be committed.
+- Hina's shared persona is stored per account in Settings and in the local SQLite settings store. Mode-specific instructions remain in `lib/ai/workplace/modes/`.
 - `hina.sh docker up` runs the app on a Docker bridge network with a read-only root filesystem and read-only mounts of selected project source folders. Only the SQLite database and Next.js cache are writable volumes; the host home directory and `.env` are not mounted.
 - `hina.sh tunnel start` starts a Cloudflare Quick Tunnel. The `tunnel-link` skill reads the current process and URL so Hina can return the active link in chat.
 - `hina.sh service install` installs a systemd user service for the current account.

@@ -613,6 +613,32 @@ export function SettingsModal({
                 className="w-full resize-none rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none"
               />
             </div>
+
+            <div className="space-y-1.5 border-t border-zinc-200/70 dark:border-zinc-800 pt-4">
+              <label
+                htmlFor="settings-persona-prompt"
+                className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Hina Persona
+              </label>
+              <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                Define Hina’s identity and voice here. This is saved with your account settings, not loaded from a repository file.
+              </p>
+              <textarea
+                id="settings-persona-prompt"
+                rows={10}
+                maxLength={30000}
+                value={draft.personaPrompt}
+                onChange={(e) =>
+                  setDraft((prev) => ({ ...prev, personaPrompt: e.target.value }))
+                }
+                placeholder="Describe Hina’s identity, values, style, and boundaries..."
+                className="w-full resize-y rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-xs leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none"
+              />
+              <div className="text-right text-[10px] text-zinc-400 dark:text-zinc-500">
+                {draft.personaPrompt.length.toLocaleString()} / 30,000
+              </div>
+            </div>
           </div>
 
           {/* Footer Actions */}

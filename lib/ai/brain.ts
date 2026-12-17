@@ -680,9 +680,9 @@ export async function generateAIResponse(input: {
   const modes = ["rp", "coding", "agentic", "live", "chess"] as const;
   if (!modes.includes(input.mode as (typeof modes)[number])) throw new Error("Choose a valid chat mode.");
   const mode = input.mode as (typeof modes)[number];
-  const personaPath = path.join(process.cwd(), "lib", "ai", "workplace", "persona.md");
   const modePersonaPath = path.join(process.cwd(), "lib", "ai", "workplace", "modes", `${mode}.md`);
-  const [persona, modePersona] = await Promise.all([fs.readFile(personaPath, "utf-8"), fs.readFile(modePersonaPath, "utf-8")]);
+  const persona = setting.personaPrompt ?? "";
+  const modePersona = await fs.readFile(modePersonaPath, "utf-8");
   const availableSkills = await getModeSkills(mode);
   const executableSkills = availableSkills.filter((skill) => skill.executable && skill.functions.length > 0);
   const { tools: skillTools, targets: skillToolTargets } = skillExecutionTools(executableSkills);

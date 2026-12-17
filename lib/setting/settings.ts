@@ -4,6 +4,7 @@ import type {
   SaveSettingResult,
 } from "@/interface";
 import { prisma } from "@/lib/db";
+import fs from "node:fs/promises";
 import path from "node:path";
 
 const DEFAULT_SETTINGS: ChatSettings = {
@@ -21,6 +22,7 @@ const DEFAULT_SETTINGS: ChatSettings = {
   temperature: 0.7,
   maxTokens: 2048,
   systemPrompt: "",
+  personaPrompt: "",
   speechProvider: "freellm",
   speechApiUrl: "https://api.openai.com/v1/audio/speech",
   speechApiKey: "",
@@ -75,6 +77,10 @@ function sanitizeSettings(input?: Partial<ChatSettings> | null): ChatSettings {
       typeof input?.systemPrompt === "string"
         ? input.systemPrompt
         : DEFAULT_SETTINGS.systemPrompt,
+    personaPrompt:
+      typeof input?.personaPrompt === "string"
+        ? input.personaPrompt.slice(0, 30_000)
+        : DEFAULT_SETTINGS.personaPrompt,
     speechProvider: input?.speechProvider === "kokoro" || input?.speechProvider === "browser" ? input.speechProvider : "freellm",
     speechApiUrl: typeof input?.speechApiUrl === "string" && input.speechApiUrl.trim() ? input.speechApiUrl.trim() : DEFAULT_SETTINGS.speechApiUrl,
     speechApiKey: typeof input?.speechApiKey === "string" ? input.speechApiKey.trim() : "",
@@ -142,11 +148,30 @@ async function saveVoiceSettings(userId: number, settings: ChatSettings) {
     searchApiKey: settings.searchApiKey,
     searchMaxResults: settings.searchMaxResults,
     playerStoragePath: settings.playerStoragePath,
+    personaPrompt: settings.personaPrompt,
   };
   await prisma.$executeRawUnsafe(
     'INSERT INTO "VoiceSettings" ("userId", "settings") VALUES (?, ?) ON CONFLICT("userId") DO UPDATE SET "settings" = excluded."settings"',
     userId, JSON.stringify(voice),
   );
+}
+
+async function importLegacyPersona(userId: number, existing: Partial<ChatSettings>): Promise<Partial<ChatSettings>> {
+  if (Object.prototype.hasOwnProperty.call(existing, "personaPrompt")) return existing;
+
+  const importPath = path.join(process.cwd(), "data", "persona.import");
+  let personaPrompt: string;
+  try {
+    personaPrompt = (await fs.readFile(importPath, "utf-8")).slice(0, 30_000);
+  } catch {
+    return existing;
+  }
+  if (!personaPrompt.trim()) return { ...existing, personaPrompt: "" };
+
+  const migrated = sanitizeSettings({ ...DEFAULT_SETTINGS, ...existing, personaPrompt });
+  await saveVoiceSettings(userId, migrated);
+  await fs.unlink(importPath).catch(() => undefined);
+  return { ...existing, personaPrompt };
 }
 
 /**
@@ -159,9 +184,11 @@ export async function getSettings(userId?: number): Promise<GetSettingsResult> {
         ? await prisma.settings.findUnique({ where: { userId } })
         : await prisma.settings.findFirst({ orderBy: { id: "asc" } });
 
+    const voiceSettings = typeof userId === "number" ? await readVoiceSettings(userId) : {};
+    const accountSettings = typeof userId === "number" ? await importLegacyPersona(userId, voiceSettings) : voiceSettings;
     const settings: ChatSettings = row
-      ? sanitizeSettings({ ...row, ...(typeof userId === "number" ? await readVoiceSettings(userId) : {}) })
-      : sanitizeSettings(typeof userId === "number" ? await readVoiceSettings(userId) : DEFAULT_SETTINGS);
+      ? sanitizeSettings({ ...row, ...accountSettings })
+      : sanitizeSettings({ ...DEFAULT_SETTINGS, ...accountSettings });
 
     return {
       ok: true,
@@ -205,7 +232,8 @@ export async function saveSetting(
       transcriptionApiUrl: _transcriptionApiUrl, transcriptionApiKey: _transcriptionApiKey,
       transcriptionModel: _transcriptionModel, autoSpeak: _autoSpeak,
       searchProvider: _searchProvider, searchApiUrl: _searchApiUrl, searchApiKey: _searchApiKey,
-      searchMaxResults: _searchMaxResults, playerStoragePath: _playerStoragePath, ...chatSettings
+      searchMaxResults: _searchMaxResults, playerStoragePath: _playerStoragePath,
+      personaPrompt: _personaPrompt, ...chatSettings
     } = clean;
 
     if (clean.playerStoragePath && !path.isAbsolute(clean.playerStoragePath)) {

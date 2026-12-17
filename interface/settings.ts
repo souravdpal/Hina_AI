@@ -13,6 +13,7 @@ export interface ChatSettings {
   temperature: number;
   maxTokens: number;
   systemPrompt: string;
+  personaPrompt: string;
   speechProvider: "freellm" | "kokoro" | "browser";
   speechApiUrl: string;
   speechApiKey: string;
