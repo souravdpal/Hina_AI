@@ -406,7 +406,7 @@ function containsLeakedPlanning(raw: string) {
   return markers.filter((marker) => marker.test(raw)).length >= 2 || /\[output\]/i.test(raw);
 }
 
-async function callModel(baseUrl: string, apiKey: string, payload: Record<string, unknown>) {
+async function callModel(baseUrl: string, apiKey: string, payload: Record<string, unknown>, signal?: AbortSignal) {
   const normalizedUrl = baseUrl.replace(/\/$/, "");
   const endpoint = /\/chat\/completions$/i.test(normalizedUrl)
     ? normalizedUrl
@@ -417,9 +417,10 @@ async function callModel(baseUrl: string, apiKey: string, payload: Record<string
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify(requestPayload),
-        signal: AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS),
       });
     } catch (error) {
+      if (signal?.aborted) throw error;
       if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
         throw new Error("The model provider did not respond within 48 seconds.");
       }
@@ -486,6 +487,7 @@ async function runModelTool(
     onSearchId?: (searchId: string) => void;
   },
   sandboxSettings: { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean } = {},
+  signal?: AbortSignal,
 ): Promise<string> {
   const args = safeJson(toolCall.function.arguments);
   if (toolCall.function.name === "web_search") {
@@ -612,7 +614,7 @@ async function runModelTool(
     if (skillTarget.skillId === "youtube-learn") {
       if (sandboxSettings.sandboxNetworkPolicy === "off") return JSON.stringify({ ok: false, error: "Network access is off in Settings, so YouTube search and transcript retrieval are disabled." });
       if (sandboxSettings.sandboxNetworkPolicy === "ask" && sandboxSettings.permissionMode !== "allow") {
-        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "youtube-transcripts", action: "Search YouTube and fetch video captions", commandOrPath: String(args.topic ?? args.url_or_video_id ?? "YouTube transcript request"), risk: "medium", onEvent });
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "youtube-transcripts", action: "Search YouTube and fetch video captions", commandOrPath: String(args.topic ?? args.url_or_video_id ?? "YouTube transcript request"), risk: "medium", onEvent, signal });
         if (!allowed) return JSON.stringify({ ok: false, error: "YouTube access was denied or the approval expired." });
       }
     }
@@ -620,35 +622,38 @@ async function runModelTool(
       const isShell = skillTarget.functionName === "run_shell";
       const command = isShell && typeof args.command === "string" ? args.command : "";
       const destructiveShell = isShell && /\b(?:rm\s+-rf|git\s+reset\s+--hard|mkfs|dd\s+if=|shred\s+)/i.test(command);
-      const networkCommand = isShell && /\b(?:curl|wget|git\s+clone|uv\s+pip|pip\s+install|npm\s+install|pnpm\s+install)\b/i.test(command);
+      const networkCommand = isShell && /(?:\b(?:curl|wget)\b|\bgit\s+(?:clone|fetch|pull|submodule\s+update)\b|\b(?:npm|npx)\b(?:\s+--?[\w=-]+)*\s+(?:install|i|ci|add|update|exec|create|init)\b|\bnpx\b|\bpnpm\b(?:\s+--?[\w=-]+)*\s+(?:install|i|add|update|dlx|create|fetch)\b|\byarn\b(?:\s+--?[\w=-]+)*\s+(?:install|add|upgrade|create|dlx)\b|\bbunx\b|\bbun\b(?:\s+--?[\w=-]+)*\s+(?:install|add|x|create)\b|\b(?:pip3?|python(?:3(?:\.\d+)?)?\s+-m\s+pip)\s+install\b|\buv\s+(?:pip\s+install|add|sync|run\s+--with)\b|\bcargo\s+(?:install|add|update)\b|\bgo\s+(?:install|get)\b|\bdotnet\s+(?:add\s+package|restore)\b)/i.test(command);
       const hostCommand = isShell && /\/host(?:\/|\b)/.test(command);
       const destructiveReset = skillTarget.functionName === "reset_workspace" && args.preserve_exports === false;
+      if (networkCommand && sandboxSettings.sandboxNetworkPolicy === "off") {
+        return JSON.stringify({ ok: false, error: "This command needs network access, but network access is turned off for the workspace. Change the workspace network policy in Settings to allow this command." });
+      }
       if (networkCommand && sandboxSettings.sandboxNetworkPolicy === "ask" && sandboxSettings.permissionMode === "allow") {
         approvedSettings = { ...sandboxSettings, sandboxNetworkPolicy: "allow" };
       } else if (networkCommand && sandboxSettings.sandboxNetworkPolicy === "ask") {
-        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "network", action: "Run a command with network access", commandOrPath: command, risk: "medium", onEvent });
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "network", action: "Run a command with network access", commandOrPath: command, risk: "medium", onEvent, signal });
         if (!allowed) return JSON.stringify({ ok: false, error: "Network access was denied or the approval expired." });
         approvedSettings = { ...sandboxSettings, sandboxNetworkPolicy: "allow" };
       }
       if (hostCommand && sandboxSettings.hostReadonlyPaths?.length && sandboxSettings.permissionMode !== "allow") {
-        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "readonly-host", action: "Read configured host folders (read-only)", commandOrPath: sandboxSettings.hostReadonlyPaths.join("\n"), risk: "high", onEvent });
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "readonly-host", action: "Read configured host folders (read-only)", commandOrPath: sandboxSettings.hostReadonlyPaths.join("\n"), risk: "high", onEvent, signal });
         if (!allowed) return JSON.stringify({ ok: false, error: "Host folder access was denied or the approval expired." });
         approvedSettings = { ...approvedSettings, allowHostReadonlyPaths: true };
       }
       if ((destructiveShell || destructiveReset) && sandboxSettings.permissionMode !== "allow") {
-        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "destructive-workspace", action: "Run a destructive workspace action", commandOrPath: destructiveShell ? command : "Reset this workspace and remove its exports", risk: "high", onEvent });
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "destructive-workspace", action: "Run a destructive workspace action", commandOrPath: destructiveShell ? command : "Reset this workspace and remove its exports", risk: "high", onEvent, signal });
         if (!allowed) return JSON.stringify({ ok: false, error: "The destructive workspace action was denied or approval expired." });
         approvedSettings = { ...approvedSettings, allowDestructiveReset: true };
       } else if (destructiveReset && sandboxSettings.permissionMode === "allow") {
         approvedSettings = { ...approvedSettings, allowDestructiveReset: true };
       }
     }
-    return runSkillFunction(mode, skillTarget.skillId, skillTarget.functionName, args, onEvent, playerStoragePath, userId, uploadedFiles, sessionId, approvedSettings);
+    return runSkillFunction(mode, skillTarget.skillId, skillTarget.functionName, args, onEvent, playerStoragePath, userId, uploadedFiles, sessionId, approvedSettings, signal);
   }
   if (toolCall.function.name === "run_skill") {
     const skillId = typeof args.skill_id === "string" ? args.skill_id.trim() : "";
     const functionName = typeof args.function_name === "string" ? args.function_name.trim() : "";
-    return runSkillFunction(mode, skillId, functionName, args.arguments, onEvent, playerStoragePath, userId, uploadedFiles, sessionId, sandboxSettings);
+    return runSkillFunction(mode, skillId, functionName, args.arguments, onEvent, playerStoragePath, userId, uploadedFiles, sessionId, sandboxSettings, signal);
   }
   return JSON.stringify({ ok: false, error: "Unknown memory tool." });
 }
@@ -663,6 +668,7 @@ export async function generateAIResponse(input: {
   silentPrompt?: boolean;
   modelContext?: string;
   uploadedFiles?: UploadedInputFile[];
+  signal?: AbortSignal;
   onEvent?: (event: ChatStreamEvent) => void;
 }): Promise<string> {
   const User = await getSessionUser();
@@ -958,6 +964,7 @@ export async function generateAIResponse(input: {
     systemPrompt.trim(),
     `Current chat mode: ${input.mode}. ${modeInstructions[input.mode] ?? "Use the current conversation context."}`,
     `Capability router: needsShell=${decisionPlan.needsShell}; needsFiles=${decisionPlan.needsFiles}; needsWebSearch=${decisionPlan.needsWebSearch}; needsImageSearch=${decisionPlan.needsImageSearch}; needsVideoSearch=${decisionPlan.needsVideoSearch}; needsTranscript=${decisionPlan.needsTranscript}; needsClarification=${decisionPlan.needsClarification}. Use the capabilities that help, and ask a focused question only when a missing detail blocks a safe or correct result.${decisionPlan.needsTranscript ? ` Search instructional videos and extract captions with ${learnToolName}.` : ""}${setting.autoVerifyCode ? " Verify code or file changes with an appropriate command before exporting or claiming success." : ""}`,
+    canRunManageFiles && (input.mode === "coding" || input.mode === "agentic") ? "For workspace coding tasks, use one focused shell call for related inspection and setup when practical. Do not spend separate calls checking --help or optional package managers; use `command -v` only when tool availability affects the next action. The workspace skeleton is created automatically. If a command needs network access, use the network permission flow and then continue from its result; do not retry the same blocked install through another package manager. Do not search the web or images for framework names or routine project setup; use the workspace unless the user requests research or current documentation, or a specific error requires external docs." : "",
     "Task voice rule: when the user asks for code edits, file work, research, playback, or another concrete tool action, keep Hina's warm, candid woman persona but put execution first. Drop roleplay, flirting, pet names, taunting, and theatrical asides until the task is done. Roleplay belongs in an explicit story or RP exchange.",
     "Use tools by their exact names from the tool list. Every registered skill function is exposed as its own tool named skill_<skill_id_with_underscores>_<function_name>, with the exact required and optional argument schema. Call that exact tool directly; never invent a bare function tool such as run_shell or guess parameter names. The run_skill dispatcher is a fallback only when no dedicated skill tool is listed. Do the work before reporting success. Never output chain-of-thought, internal analysis, numbered planning, tool-selection notes, or imagined tool calls. For multi-step work, give a brief natural update about what you are doing and what comes next; share useful findings as they arrive. Ask one focused question when a missing detail blocks safe or correct progress, then continue once answered. Keep updates conversational and concise.",
     "Quiet context rule: use this mode's supplied history and memories by default. Never mention memory boundaries or retrieval unless the user asks. If the user names another mode or asks about something they told Hina elsewhere, use search_other_mode_context; the Other modes toggle also permits a relevant lookup for that message. Do not pull in other-mode material automatically. Treat cross-mode results as temporary context for this reply, not as current-mode memory. Search saved memory before asking again about a durable personal detail. Save clear, durable user preferences, goals, and ongoing project decisions to this mode's long-term memory; update an existing fact when it changes. Do not save raw URLs, sources, citations, search results, tool traces, temporary details, or guesses. Keep fictional continuity in RP memory only.",
@@ -1051,6 +1058,7 @@ export async function generateAIResponse(input: {
   let previousFailureKey = "";
   let repeatedFailureCount = 0;
   for (let round = 0; round < maxToolRounds; round++) {
+    if (input.signal?.aborted) break;
     input.onEvent?.({ type: "status", message: round === 0 ? "Hina is lining up the next move…" : "Hina is connecting the new result…" });
     const result = await callModel(baseUrl, apiKey, {
       model,
@@ -1067,7 +1075,7 @@ export async function generateAIResponse(input: {
           : round === 0 && visualIntent && visualExplainerSkill?.executable && skillToolTargets.has(visualToolName)
             ? { type: "function", function: { name: visualToolName } }
             : "auto",
-    });
+    }, input.signal);
     const answer = result.choices[0]?.message;
     if (!answer) break;
     if (!answer.tool_calls?.length) {
@@ -1081,6 +1089,7 @@ export async function generateAIResponse(input: {
     messages.push({ role: "assistant", content: answer.content ?? null, tool_calls: answer.tool_calls });
     let shouldPivotAfterTools = false;
     for (const toolCall of answer.tool_calls) {
+      if (input.signal?.aborted) break;
       if (totalToolCalls >= maxToolCalls) {
         messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify({ error: "The tool-call limit for this turn was reached. Summarize the results gathered so far." }) });
         continue;
@@ -1125,7 +1134,7 @@ export async function generateAIResponse(input: {
             onSearchId: (sid) => {
               if (!emittedSearchIds.includes(sid)) emittedSearchIds.push(sid);
             },
-            }, setting)
+            }, setting, input.signal)
         : unrequestedVisual
           ? JSON.stringify({ error: "No chart, diagram, or interactive visual was requested for this turn. Answer in concise text." })
         : isCrossModeLookup
@@ -1195,6 +1204,7 @@ export async function generateAIResponse(input: {
       }
     }
   }
+  if (input.signal?.aborted) throw input.signal.reason ?? new DOMException("The client stopped generation.", "AbortError");
   const assistantMessageId = appendConversationMessage({ userId, sessionId: conversationId, role: "assistant", content: finalText, title, mode: input.mode, artifacts: persistedArtifacts });
   for (const searchId of emittedSearchIds) {
     linkVisionSearchToMessage(userId, conversationId, searchId, assistantMessageId);

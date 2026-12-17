@@ -38,6 +38,16 @@ type ActiveSkillRun = { ownerId?: number; child: ChildProcessWithoutNullStreams;
 type SkillsRuntime = typeof globalThis & { __hinaInteractiveSkillRuns?: Map<string, ActiveSkillRun> };
 const interactiveRuns = ((globalThis as SkillsRuntime).__hinaInteractiveSkillRuns ??= new Map<string, ActiveSkillRun>());
 
+function killSkillProcess(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals = "SIGKILL") {
+  if (process.platform !== "win32" && child.pid) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch { /* Fall back to the direct child if its process group is unavailable. */ }
+  }
+  child.kill(signal);
+}
+
 function normalizeJsxNode(value: unknown, budget: { nodes: number }, depth = 0): SkillJsxNode | string | null {
   if (typeof value === "string") return value.length <= 2000 ? value : null;
   if (!value || typeof value !== "object" || Array.isArray(value) || depth > 12) return null;
@@ -318,7 +328,9 @@ export async function runSkillFunction(
   inputFiles: UploadedInputFile[] = [],
   sessionId = "",
   sandboxSettings?: { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean },
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) return JSON.stringify({ ok: false, error: "Skill cancelled." });
   const skills = await getExecutableSkills(mode);
   const skill = skills.find((entry) => entry.id === skillId && entry.functions.some((fn) => fn.name === functionName));
   if (!skill || !validFunctionName.test(functionName)) return JSON.stringify({ ok: false, error: "That skill function is not registered for this mode." });
@@ -408,10 +420,14 @@ export async function runSkillFunction(
     } : {};
     const child = spawn(pythonExecutable, [path.join(skillsDirectory(), "bridge.py"), skill.id, functionName], {
       cwd: path.join(skillsDirectory(), skill.directory),
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE_ENV: process.env.NODE_ENV ?? "production", PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1", HINA_SKILL_ID: skill.id, ...(outputDirectory ? { HINA_OUTPUT_DIR: outputDirectory } : {}), ...(process.env.STOCKFISH_PATH ? { STOCKFISH_PATH: process.env.STOCKFISH_PATH } : {}), ...playerDesktopEnv, ...(needsPlayerRuntime && playerStoragePath ? { HINA_PLAYER_STORAGE_PATH: playerStoragePath } : {}), ...sessionEnv, ...(skill.id === "manage-files" ? { HINA_SANDBOX_NETWORK_POLICY: sandboxSettings?.sandboxNetworkPolicy ?? "ask", ...(sandboxSettings?.allowDestructiveReset ? { HINA_ALLOW_DESTRUCTIVE_RESET: "1" } : {}), ...((sandboxSettings?.permissionMode === "allow" || sandboxSettings?.allowHostReadonlyPaths) && sandboxSettings.hostReadonlyPaths?.length ? { HINA_HOST_READONLY_PATHS_JSON: JSON.stringify(sandboxSettings.hostReadonlyPaths) } : {}) } : {}), ...inputFilesEnv },
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE_ENV: process.env.NODE_ENV ?? "production", PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1", HINA_SKILL_ID: skill.id, ...(outputDirectory ? { HINA_OUTPUT_DIR: outputDirectory } : {}), ...(process.env.STOCKFISH_PATH ? { STOCKFISH_PATH: process.env.STOCKFISH_PATH } : {}), ...playerDesktopEnv, ...(needsPlayerRuntime && playerStoragePath ? { HINA_PLAYER_STORAGE_PATH: playerStoragePath } : {}), ...sessionEnv, ...(skill.id === "manage-files" ? { HINA_SANDBOX_NETWORK_POLICY: sandboxSettings?.sandboxNetworkPolicy ?? "allow", ...(sandboxSettings?.allowDestructiveReset ? { HINA_ALLOW_DESTRUCTIVE_RESET: "1" } : {}), ...((sandboxSettings?.permissionMode === "allow" || sandboxSettings?.allowHostReadonlyPaths) && sandboxSettings.hostReadonlyPaths?.length ? { HINA_HOST_READONLY_PATHS_JSON: JSON.stringify(sandboxSettings.hostReadonlyPaths) } : {}) } : {}), ...inputFilesEnv },
       stdio: "pipe",
       shell: false,
+      detached: process.platform !== "win32",
     });
+    const abortSkill = () => killSkillProcess(child);
+    signal?.addEventListener("abort", abortSkill, { once: true });
+    if (signal?.aborted) abortSkill();
     const activeRun: ActiveSkillRun = { ownerId: interactionOwnerId, child, pending: new Set() };
     interactiveRuns.set(runId, activeRun);
     let stdout = "";
@@ -437,7 +453,7 @@ export async function runSkillFunction(
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGKILL");
+        killSkillProcess(child);
       }, delay);
       timer.unref();
     };
@@ -461,14 +477,14 @@ export async function runSkillFunction(
       stdout += `${line}\n`;
       if (stdout.length > 100_000) {
         oversized = true;
-        child.kill("SIGKILL");
+        killSkillProcess(child);
       }
     };
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       outputSize += chunk.length;
       if (outputSize > 100_000) {
         oversized = true;
-        child.kill("SIGKILL");
+        killSkillProcess(child);
         return;
       }
       outputBuffer += chunk;
@@ -482,13 +498,16 @@ export async function runSkillFunction(
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
     child.on("error", (error) => {
       if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", abortSkill);
       interactiveRuns.delete(runId);
       resolve(JSON.stringify({ ok: false, error: `Could not start the Python skill bridge: ${error.message}` }));
     });
     child.on("close", (code) => {
       if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", abortSkill);
       interactiveRuns.delete(runId);
       if (outputBuffer) consumeLine(outputBuffer);
+      if (signal?.aborted) return resolve(JSON.stringify({ ok: false, error: "Skill cancelled." }));
       if (timedOut) return resolve(JSON.stringify({ ok: false, error: "Skill timed out while waiting for completion or an interactive response." }));
       if (oversized) return resolve(JSON.stringify({ ok: false, error: "Skill output exceeded 100 KB." }));
       if (code !== 0) return resolve(JSON.stringify({ ok: false, error: stderr.trim().slice(0, 1000) || `Skill bridge exited with code ${code}.` }));

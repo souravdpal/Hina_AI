@@ -20,6 +20,17 @@ _CORE_DIRS = ("input_copies", "project", "exports", "logs", ".pylib", "meta", "u
 _MANIFEST_NAME = ".hina_manifest.json"
 _MAX_ZIP_FILES = 5000
 _MAX_ZIP_UNPACKED = 512 * 1024 * 1024
+_NETWORK_COMMAND = re.compile(
+    r"(?:\b(?:curl|wget)\b|\bgit\s+(?:clone|fetch|pull|submodule\s+update)\b|"
+    r"\b(?:npm|npx)\b(?:\s+--?[\w=-]+)*\s+(?:install|i|ci|add|update|exec|create|init)\b|\bnpx\b|"
+    r"\bpnpm\b(?:\s+--?[\w=-]+)*\s+(?:install|i|add|update|dlx|create|fetch)\b|"
+    r"\byarn\b(?:\s+--?[\w=-]+)*\s+(?:install|add|upgrade|create|dlx)\b|\bbunx\b|"
+    r"\bbun\b(?:\s+--?[\w=-]+)*\s+(?:install|add|x|create)\b|"
+    r"\b(?:pip3?|python(?:3(?:\.\d+)?)?\s+-m\s+pip)\s+install\b|"
+    r"\buv\s+(?:pip\s+install|add|sync|run\s+--with)\b|\bcargo\s+(?:install|add|update)\b|"
+    r"\bgo\s+(?:install|get)\b|\bdotnet\s+(?:add\s+package|restore)\b)",
+    re.IGNORECASE,
+)
 
 
 def _sha256(path: Path) -> str:
@@ -99,9 +110,13 @@ def _manifest(root: Path | None = None) -> dict:
 def _save_manifest(data: dict, root: Path | None = None) -> None:
     root = root or _workspace_root()
     data["updatedAt"] = _now_iso()
-    tmp = root / f"{_MANIFEST_NAME}.tmp"
+    # Independent skill calls may update the same session in parallel.
+    tmp = root / f"{_MANIFEST_NAME}.{os.getpid()}.{time.time_ns()}.tmp"
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-    tmp.replace(root / _MANIFEST_NAME)
+    try:
+        tmp.replace(root / _MANIFEST_NAME)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _refresh_manifest(root: Path | None = None) -> dict:
@@ -321,6 +336,11 @@ def workspace_overview() -> dict:
         "cwd": str(root),
         "os": f"{platform.system()} {platform.release()}",
         "python": platform.python_version(),
+        "runtime_tools": {
+            name: tool_path
+            for name in ("node", "npm", "npx", "pnpm", "yarn", "bun", "python3", "uv", "git")
+            if (tool_path := shutil.which(name))
+        },
         "uploaded_files": synced_uploads,
         "workspace_files": _file_metadata(root),
         "output_files": _file_metadata(output_root, exclude_top_level={"sessions"}),
@@ -666,6 +686,10 @@ def run_shell(
 ) -> dict:
     """Execute a Linux shell command in an isolated Bubblewrap workspace.
 
+    Batch related inspection, setup, and verification into one call where practical;
+    do not probe optional package managers with separate help/version calls. Commands
+    that fetch code or dependencies use the workspace network permission policy.
+
     Ideal for:
     - Surgical edits: `sed -i 's/old/new/g' app.py` or `cat << 'EOF' > src/main.py ... EOF`
     - Targeted inspection: `sed -n '1,60p' app.py`, `grep -rn "def " src/`, `wc -l *.py`
@@ -692,14 +716,14 @@ def run_shell(
     max_output_chars = max(500, min(12000, int(max_output_chars)))
 
     short_label = _redact_sensitive(command.strip().splitlines()[0][:60])
-    progress("Checking and repairing workspace skeleton if needed…")
     progress(f"Terminal: {short_label}")
 
-    network_policy = os.environ.get("HINA_SANDBOX_NETWORK_POLICY", "off").strip().lower()
+    network_policy = os.environ.get("HINA_SANDBOX_NETWORK_POLICY", "allow").strip().lower()
     if network_policy not in {"off", "ask", "allow"}:
         network_policy = "off"
-    if network_policy == "ask" and re.search(r"\b(?:curl|wget|git\s+clone|uv\s+pip|pip\s+install|npm\s+install|pnpm\s+install)\b", command, re.IGNORECASE):
-        return {"ok": False, "error": "This command appears to need network access, which requires approval under the current ask policy."}
+    if _NETWORK_COMMAND.search(command) and network_policy in {"off", "ask"}:
+        message = "Network access is turned off for this workspace." if network_policy == "off" else "This command needs network access. Approve it in the permission prompt, or change the workspace network policy in Settings."
+        return {"ok": False, "error": message, "network_required": True, "network_policy": network_policy}
     command_args = [
         sandbox,
         "--die-with-parent",
@@ -726,6 +750,21 @@ def run_shell(
     for system_path in ("/bin", "/sbin", "/lib", "/lib64", "/etc"):
         if Path(system_path).exists():
             command_args.extend(["--ro-bind", system_path, system_path])
+    # /etc/resolv.conf is commonly a symlink into /run/systemd/resolve. We
+    # bind /etc above, but intentionally leave /run private; mount only the
+    # resolved DNS config so network-enabled workspace commands can resolve hosts.
+    try:
+        resolver_config = Path("/etc/resolv.conf").resolve(strict=True)
+        run_dir = Path("/run")
+        if network_policy == "allow" and resolver_config.is_file() and resolver_config.is_relative_to(run_dir):
+            for directory in reversed(resolver_config.parents):
+                if directory == Path("/"):
+                    continue
+                if directory == run_dir or directory.is_relative_to(run_dir):
+                    command_args.extend(["--dir", str(directory)])
+            command_args.extend(["--ro-bind", str(resolver_config), str(resolver_config)])
+    except OSError:
+        pass
     project_venv = Path.cwd().resolve() / ".venv"
     venv_path_prefix = "/opt/hina-venv/bin:" if project_venv.is_dir() else ""
     command_args.extend(["--tmpfs", "/opt"])
@@ -751,9 +790,13 @@ def run_shell(
         "--setenv", "UV_CACHE_DIR", "/tmp/uv-cache",
         "--setenv", "PYTHONPATH", "/workspace/.pylib",
         "--setenv", "PYTHONUNBUFFERED", "1",
-        "--",
-        "/bin/bash", "--noprofile", "--norc", "-c", command,
     ])
+    if network_policy == "allow":
+        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"):
+            value = os.environ.get(key)
+            if value:
+                command_args.extend(["--setenv", key, value])
+    command_args.extend(["--", "/bin/bash", "--noprofile", "--norc", "-c", command])
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": os.environ.get("LANG", "C.UTF-8")}
 
     start = time.perf_counter()
@@ -784,6 +827,12 @@ def run_shell(
         combined = f"{out_part}\nTimeoutExpired: Command exceeded {timeout_seconds}s."
 
     combined = _redact_sensitive(combined)
+    if re.search(r"\b(?:EAI_AGAIN|ENOTFOUND|Temporary failure in name resolution|getaddrinfo)\b", combined, re.IGNORECASE):
+        if network_policy == "allow":
+            diagnostic = "Workspace network diagnostic: network access was allowed, but DNS resolution failed. Check the host connection, DNS, or proxy settings before retrying."
+        else:
+            diagnostic = f"Workspace network diagnostic: DNS resolution failed while the network policy is {network_policy}. If this operation needs network access, approve its network request or change the workspace network policy in Settings."
+        combined += f"\n\n{diagnostic}"
     stderr_preview = _redact_sensitive(stderr_raw)
     if len(stderr_preview) > 4000:
         stderr_preview = stderr_preview[:2000] + "\n... stderr truncated ...\n" + stderr_preview[-1900:]

@@ -18,11 +18,13 @@ export async function ai(
   modelContext?: string,
   silentPrompt = false,
   uploadedFiles: UploadedChatFile[] = [],
+  signal?: AbortSignal,
 ): Promise<string> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query: q, mode, conversationId: conversation.id, title: conversation.title, regenerate: conversation.regenerate, allowCrossModeContext, modelContext, silentPrompt, uploadedFileIds: uploadedFiles.map((file) => file.id) }),
+    signal,
   });
 
   if (!response.ok) {

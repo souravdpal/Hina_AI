@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import type { AuthUser } from "@/interface";
+import { prisma } from "@/lib/db";
 import { AUTH_COOKIE_NAME, JWT_TTL_SECONDS, verifyJwt } from "./jwt";
 
 export function authCookieOptions(maxAge = JWT_TTL_SECONDS) {
@@ -23,9 +24,17 @@ export async function getSessionUser(): Promise<AuthUser | null> {
   const payload = await verifyJwt(token);
   if (!payload) return null;
 
+  // A valid JWT can outlive a local database reset or account deletion. Treat
+  // it as signed out before its user ID reaches user-scoped database queries.
+  const user = await prisma.user.findUnique({
+    where: { id: payload.sub },
+    select: { id: true, email: true, name: true },
+  });
+  if (!user) return null;
+
   return {
-    id: payload.sub,
-    email: payload.email,
-    name: payload.name,
+    id: user.id,
+    email: user.email,
+    name: user.name,
   };
 }

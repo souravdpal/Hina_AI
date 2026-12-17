@@ -221,6 +221,7 @@ export function ChatWorkspace() {
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const stopStreamingRef = useRef(false);
+  const activeChatRequestRef = useRef<AbortController | null>(null);
   const responseAnchorRef = useRef<string | null>(null);
   const stoppedGamesRef = useRef(new Set<string>());
   const uploadGenerationRef = useRef(0);
@@ -242,6 +243,11 @@ export function ChatWorkspace() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
+
+  useEffect(() => () => {
+    activeChatRequestRef.current?.abort();
+    activeChatRequestRef.current = null;
+  }, []);
 
   // Fetch authenticated user & user-scoped settings on mount
   useEffect(() => {
@@ -401,6 +407,8 @@ export function ChatWorkspace() {
       startChessGame();
       return;
     }
+    activeChatRequestRef.current?.abort();
+    activeChatRequestRef.current = null;
     stopStreamingRef.current = true;
     setStreamingMessageId(null);
     setIsWaitingForResponse(false);
@@ -417,6 +425,8 @@ export function ChatWorkspace() {
 
   const handleNewChat = () => {
     clearPendingAttachments();
+    activeChatRequestRef.current?.abort();
+    activeChatRequestRef.current = null;
     stopStreamingRef.current = true;
     setStreamingMessageId(null);
     setIsWaitingForResponse(false);
@@ -669,13 +679,15 @@ export function ChatWorkspace() {
     );
 
     setIsWaitingForResponse(true);
+    const requestController = new AbortController();
+    activeChatRequestRef.current = requestController;
 
     try {
       // Tool activity and search results arrive while the model works.
       const fullResponse = await ai(userQuery, modeForReply, {
         id: targetSessionId,
         title: conversationTitle,
-      }, allowCrossModeForMessage, (event) => applyAgentEvent(targetSessionId, assistantMsgId, event), modelContext, options.silentPrompt, filesForMessage);
+      }, allowCrossModeForMessage, (event) => applyAgentEvent(targetSessionId, assistantMsgId, event), modelContext, options.silentPrompt, filesForMessage, requestController.signal);
       setIsWaitingForResponse(false);
       setSessions((prev) =>
         prev.map((session) =>
@@ -696,9 +708,15 @@ export function ChatWorkspace() {
       if (options.gameId) updateChessBoard(targetSessionId, options.gameId, (board) => ({ ...board, waitingForHina: false }));
       if (settings.autoSpeak) void speakText(fullResponse, settings).catch(() => {});
     } catch (err) {
-      setIsWaitingForResponse(false);
       setStreamingMessageId(null);
       if (options.gameId) updateChessBoard(targetSessionId, options.gameId, (board) => ({ ...board, waitingForHina: false }));
+      if (requestController.signal.aborted) {
+        setSessions((prev) => prev.map((session) => session.id !== targetSessionId ? session : {
+          ...session,
+          messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, content: "Stopped by you.", activityStatus: undefined } : message),
+        }));
+        return;
+      }
       const errText = err instanceof Error ? err.message : "Something went wrong. Please try again.";
       setSessions((prev) =>
         prev.map((session) =>
@@ -707,6 +725,11 @@ export function ChatWorkspace() {
             : session
         )
       );
+    } finally {
+      if (activeChatRequestRef.current === requestController) {
+        activeChatRequestRef.current = null;
+        setIsWaitingForResponse(false);
+      }
     }
   };
 
@@ -724,13 +747,15 @@ export function ChatWorkspace() {
       return [{ id: artifact.fileId, filename: artifact.filename || artifact.label || "upload", size: artifact.size ?? 0, mimeType: artifact.mimeType || "application/octet-stream", url: artifact.url }];
     });
     setIsWaitingForResponse(true);
+    const requestController = new AbortController();
+    activeChatRequestRef.current = requestController;
 
     try {
       const fullResponse = await ai(lastUserMessage.content, modeForReply, {
         id: targetSessionId,
         title: activeSession.title,
         regenerate: true,
-      }, false, undefined, lastUserMessage.modelContext ?? (modeForReply === "chess" && lastChessBoard(activeSession) ? chessModelContext(lastChessBoard(activeSession)!, false) : undefined), false, lastUserFiles);
+      }, false, undefined, lastUserMessage.modelContext ?? (modeForReply === "chess" && lastChessBoard(activeSession) ? chessModelContext(lastChessBoard(activeSession)!, false) : undefined), false, lastUserFiles, requestController.signal);
       setIsWaitingForResponse(false);
 
       const assistantMsgId = `assistant-${Date.now()}`;
@@ -752,13 +777,20 @@ export function ChatWorkspace() {
 
       await streamTextIntoMessage(targetSessionId, assistantMsgId, fullResponse);
     } catch {
-      setIsWaitingForResponse(false);
       setStreamingMessageId(null);
+    } finally {
+      if (activeChatRequestRef.current === requestController) {
+        activeChatRequestRef.current = null;
+        setIsWaitingForResponse(false);
+      }
     }
   };
 
   const handleStopStreaming = () => {
     stopStreamingRef.current = true;
+    activeChatRequestRef.current?.abort();
+    activeChatRequestRef.current = null;
+    setIsWaitingForResponse(false);
     setStreamingMessageId(null);
   };
 
@@ -962,7 +994,7 @@ export function ChatWorkspace() {
     onSend={() => handleComposerSend(input)}
     onStop={handleStopStreaming}
     isBusy={isWaitingForResponse || isChessEngineBusy || Boolean(streamingMessageId)}
-    isStreaming={Boolean(streamingMessageId)}
+    isStreaming={isWaitingForResponse || Boolean(streamingMessageId)}
     activeMode={activeSession.mode === "chess" ? "rp" : activeSession.mode}
     allowCrossModeContext={allowCrossModeContext}
     onCrossModeContextChange={setAllowCrossModeContext}

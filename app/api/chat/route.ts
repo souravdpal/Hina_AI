@@ -256,6 +256,10 @@ export async function POST(request: Request) {
   try {
     const encoder = new TextEncoder();
     let cancelled = false;
+    const generationController = new AbortController();
+    const abortGeneration = () => generationController.abort(request.signal.reason);
+    if (request.signal.aborted) abortGeneration();
+    else request.signal.addEventListener("abort", abortGeneration, { once: true });
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         const send = (event: unknown) => {
@@ -273,20 +277,24 @@ export async function POST(request: Request) {
               });
             }
           }
-          if (!cancelled) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+          if (!cancelled && !generationController.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
         };
-        void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, onEvent: send })
+        void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, signal: generationController.signal, onEvent: send })
           .then((response) => send({ type: "done", response }))
           .catch((error) => {
+            if (generationController.signal.aborted) return;
             send({ type: "error", error: publicChatError(error) });
             console.error("Chat response generation failed.", error);
           })
           .finally(() => {
             if (!cancelled) controller.close();
+            request.signal.removeEventListener("abort", abortGeneration);
           });
       },
       cancel() {
         cancelled = true;
+        generationController.abort(new Error("The client stopped generation."));
+        request.signal.removeEventListener("abort", abortGeneration);
       },
     });
     return new Response(stream, {
