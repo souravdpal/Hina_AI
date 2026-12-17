@@ -1,0 +1,315 @@
+import { NextResponse } from "next/server";
+import { generateAIResponse } from "@/lib/ai/brain";
+import { getSessionUser } from "@/lib/auth/session";
+import { appendConversationMessage, getChessGameState, getConversationMessages, getConversationSession, getPlayerHistoryMap, listConversations, saveChessGameState } from "@/lib/ai/memory";
+import { getVisionFeedbackProfile, getVisionSearchesForMessage, visionResultsForChat } from "@/lib/ai/vision/store";
+import { getSkillRegistry } from "@/lib/ai/skills";
+import { choosePersistentStockfishMove } from "@/lib/ai/chess-engine";
+import { gameStatus, legalMovesFrom, parseFen, playUci, sanHistory, squareIndex, squareName } from "@/components/chess/chess";
+import { isUploadedFileId, resolveUserInputFiles } from "@/lib/files/user-input";
+
+export const maxDuration = 600;
+
+function materialBalance(fen: string) {
+  const values: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+  return parseFen(fen).board.reduce((balance, piece) => {
+    if (!piece || piece.toLowerCase() === "k") return balance;
+    const value = values[piece.toLowerCase()] ?? 0;
+    return balance + (piece === piece.toUpperCase() ? value : -value);
+  }, 0);
+}
+
+function moveCaptures(fen: string, move: string) {
+  const position = parseFen(fen);
+  const from = squareIndex(move.slice(0, 2));
+  const to = squareIndex(move.slice(2, 4));
+  return Boolean(position.board[to]) || (position.board[from]?.toLowerCase() === "p" && position.ep === squareName(to) && from % 8 !== to % 8);
+}
+
+function publicChatError(error: unknown) {
+  const detail = error instanceof Error ? error.message : "";
+  if (detail.startsWith("Add your API key")) return detail;
+  if (/no_providers_configured/i.test(detail)) {
+    return "The model gateway has no upstream provider key configured for this model. Add a provider key in its Keys settings, or choose a model supported by a configured provider.";
+  }
+  if (/timeout|timed out|upstream_failed|routed attempt|provider.*unavailable/i.test(detail)) {
+    return "The model provider is temporarily unavailable or timed out. Your message is saved; use Regenerate to retry.";
+  }
+  return "Unable to generate a response right now. Please try again.";
+}
+
+export async function GET() {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Please sign in to view chats." }, { status: 401 });
+  const playerHistory = getPlayerHistoryMap(user.id);
+  const visionProfile = getVisionFeedbackProfile(user.id);
+  const conversations = listConversations(user.id).map((conversation) => {
+    const chessState = getChessGameState(user.id, conversation.id);
+    return {
+      id: conversation.id,
+      title: conversation.title,
+      mode: conversation.mode,
+      modeIsolated: conversation.mode_isolated === 1,
+      updatedAt: conversation.updated_at,
+      chessState: chessState ? { kind: "chess_board" as const, ...chessState } : undefined,
+      messages: getConversationMessages(user.id, conversation.id).map((message) => {
+        const searches = getVisionSearchesForMessage(user.id, conversation.id, message.id).map((searchSession) =>
+          visionResultsForChat(searchSession, visionProfile.savedIds)
+        );
+        const skillArtifacts = message.artifacts?.map((artifact) => {
+          if (artifact.kind !== "player" || !artifact.sourceUrl) return artifact;
+          const saved = playerHistory.get(artifact.sourceUrl);
+          if (!saved) return artifact;
+          return {
+            ...artifact,
+            ...(saved.title && saved.title !== "Video" ? { label: saved.title } : {}),
+            ...(saved.quality ? { quality: saved.quality } : {}),
+            ...(saved.resumeTime > 0 ? { resumeTime: saved.resumeTime } : {}),
+            ...(saved.duration > 0 ? { duration: saved.duration } : {}),
+          };
+        });
+        return {
+          id: `${message.role}-${message.id}`,
+          role: message.role,
+          content: message.content,
+          timestamp: new Date(`${message.created_at}Z`).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          ...(searches.length ? { searches } : {}),
+          ...(skillArtifacts?.length ? { skillArtifacts } : {}),
+        };
+      }),
+    };
+  });
+  return NextResponse.json({ conversations, skills: await getSkillRegistry() });
+}
+
+export async function POST(request: Request) {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Request body must be valid JSON." },
+      { status: 400 }
+    );
+  }
+
+  if (typeof body !== "object" || body === null || !("query" in body) || typeof body.query !== "string") {
+    const actionBody = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    if (!["chess_move", "chess_summary", "chess_state"].includes(String(actionBody.action))) {
+      return NextResponse.json({ error: "A message is required." }, { status: 400 });
+    }
+    const user = await getSessionUser();
+    if (!user) return NextResponse.json({ error: "Please sign in to use chess." }, { status: 401 });
+    const conversationId = typeof actionBody.conversationId === "string" ? actionBody.conversationId : "";
+    if (!/^[\w-]{1,100}$/.test(conversationId)) return NextResponse.json({ error: "A valid conversation is required." }, { status: 400 });
+    const session = getConversationSession(user.id, conversationId);
+    if (!session || session.mode_isolated !== 1) return NextResponse.json({ error: "Chess game session was not found." }, { status: 404 });
+
+    if (actionBody.action === "chess_summary") {
+      const summary = typeof actionBody.summary === "string" ? actionBody.summary.trim().slice(0, 1500) : "";
+      if (!summary) return NextResponse.json({ error: "A short game summary is required." }, { status: 400 });
+      const title = typeof actionBody.title === "string" ? actionBody.title.slice(0, 160) : "Chess game";
+      appendConversationMessage({ userId: user.id, sessionId: conversationId, role: "assistant", content: summary, title, mode: session.mode });
+      const current = getChessGameState(user.id, conversationId);
+      if (current) saveChessGameState(user.id, conversationId, { ...current, active: false, status: "stopped", summary });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (actionBody.action === "chess_state") {
+      const current = getChessGameState(user.id, conversationId);
+      const gameId = typeof actionBody.gameId === "string" ? actionBody.gameId : "";
+      const mood = typeof actionBody.mood === "string" ? actionBody.mood : "";
+      const skillLevel = typeof actionBody.skillLevel === "number" ? actionBody.skillLevel : -1;
+      if (!current || !current.active || current.gameId !== gameId || !["playful", "relaxed", "focused", "competitive"].includes(mood) || !Number.isInteger(skillLevel) || skillLevel < 0 || skillLevel > 20) {
+        return NextResponse.json({ error: "The active chess settings could not be saved." }, { status: 400 });
+      }
+      saveChessGameState(user.id, conversationId, { ...current, mood, skillLevel });
+      return NextResponse.json({ ok: true });
+    }
+
+    const gameId = typeof actionBody.gameId === "string" ? actionBody.gameId : "";
+    const moveUci = typeof actionBody.moveUci === "string" ? actionBody.moveUci : "";
+    const current = getChessGameState(user.id, conversationId);
+    const fallbackFen = typeof actionBody.fen === "string" ? actionBody.fen : "";
+    const fen = current?.gameId === gameId ? current.fen : fallbackFen;
+    const previousMoves = current?.gameId === gameId ? current.moves : Array.isArray(actionBody.moves) ? actionBody.moves.filter((move): move is string => typeof move === "string" && /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(move)).slice(-300) : [];
+    const requestedLevel = typeof actionBody.skillLevel === "number" ? actionBody.skillLevel : undefined;
+    const skillLevel = requestedLevel ?? (current?.gameId === gameId ? current.skillLevel : 8);
+    const requestedMood = typeof actionBody.mood === "string" ? actionBody.mood : undefined;
+    const mood = requestedMood ?? (current?.gameId === gameId ? current.mood : "relaxed");
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(gameId) || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(moveUci) || fen.length > 120 || fen.split(" ").length !== 6 || !Number.isInteger(skillLevel) || skillLevel < 0 || skillLevel > 20 || !["playful", "relaxed", "focused", "competitive"].includes(mood) || current?.active === false || (current && current.gameId !== gameId) || ["checkmate", "stalemate", "draw", "finished"].includes((current?.status || "").toLowerCase())) {
+      return NextResponse.json({ error: "The chess position or move is invalid, or the game has ended." }, { status: 400 });
+    }
+    let afterUserMove: string;
+    try {
+      afterUserMove = playUci(fen, moveUci);
+    } catch {
+      const from = squareIndex(moveUci.slice(0, 2));
+      const position = parseFen(fen);
+      const isPawn = position.board[from]?.toLowerCase() === "p";
+      const legalMoves = legalMovesFrom(fen, from).flatMap((to) => {
+        const base = `${moveUci.slice(0, 2)}${squareName(to)}`;
+        return isPawn && (to < 8 || to >= 56) ? ["q", "r", "b", "n"].map((piece) => base + piece) : [base];
+      });
+      return NextResponse.json({ valid: false, error: "That move is not legal in this position.", fen, legal_moves: legalMoves }, { status: 400 });
+    }
+
+    try {
+      const statusAfterUser = gameStatus(afterUserMove);
+      let engineMove = "";
+      let finalFen = afterUserMove;
+      let evaluation = current?.evaluation || "+0.0";
+      let evaluationCp: number | null = null;
+      let engineCapture = false;
+      if (statusAfterUser !== "Checkmate" && !statusAfterUser.startsWith("Draw")) {
+        const engine = await choosePersistentStockfishMove({ fen: afterUserMove, skillLevel, thinkTimeMs: 300 });
+        engineMove = engine.move;
+        engineCapture = moveCaptures(afterUserMove, engineMove);
+        finalFen = playUci(afterUserMove, engineMove);
+        evaluation = engine.evaluation;
+        evaluationCp = engine.evaluation_cp;
+      }
+      const moves = [...previousMoves, moveUci, ...(engineMove ? [engineMove] : [])];
+      const finalStatus = gameStatus(finalFen);
+      const rawStatus = finalStatus === "Checkmate" ? "checkmate" : finalStatus.startsWith("Draw") ? "draw" : finalStatus === "Check" ? "check" : "ongoing";
+      const latestState = getChessGameState(user.id, conversationId);
+      if (current && (!latestState?.active || latestState.gameId !== gameId)) return NextResponse.json({ error: "This game ended before Stockfish finished." }, { status: 409 });
+      const state = {
+        gameId,
+        fen: finalFen,
+        moves,
+        mood,
+        skillLevel,
+        evaluation,
+        active: true,
+        status: rawStatus,
+      };
+      saveChessGameState(user.id, conversationId, state);
+      return NextResponse.json({
+        ok: true,
+        game_id: gameId,
+        fen: finalFen,
+        moves,
+        san_moves: sanHistory(moves),
+        user_move: moveUci,
+        engine_move: engineMove,
+        move: engineMove,
+        user_capture: moveCaptures(fen, moveUci),
+        engine_capture: engineCapture,
+        evaluation,
+        evaluation_cp: evaluationCp,
+        material_balance: materialBalance(finalFen),
+        status: rawStatus,
+        skill_level: skillLevel,
+      });
+    } catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : "Stockfish could not respond." }, { status: 503 });
+    }
+  }
+
+  const requestBody = body as Record<string, unknown>;
+
+  const query = (requestBody.query as string).trim();
+  if (!query) {
+    return NextResponse.json(
+      { error: "A message is required." },
+      { status: 400 }
+    );
+  }
+  if (query.length > 4000) {
+    return NextResponse.json(
+      { error: "Messages must be 4,000 characters or fewer." },
+      { status: 413 }
+    );
+  }
+
+ const conversationId = typeof requestBody.conversationId === "string"
+    ? requestBody.conversationId
+    : "";
+  if (!/^[\w-]{1,100}$/.test(conversationId)) {
+    return NextResponse.json({ error: "A valid conversation is required." }, { status: 400 });
+  }
+  const title = typeof requestBody.title === "string" ? requestBody.title.slice(0, 160) : "New conversation";
+  const modes = ["rp", "coding", "agentic", "live", "chess"] as const;
+  const mode = typeof requestBody.mode === "string" ? requestBody.mode : "coding";
+  if (!modes.includes(mode as (typeof modes)[number])) return NextResponse.json({ error: "Choose a valid chat mode." }, { status: 400 });
+  const regenerate = requestBody.regenerate === true;
+  const allowCrossModeContext = requestBody.allowCrossModeContext === true;
+  const silentPrompt = requestBody.silentPrompt === true;
+  const modelContext = typeof requestBody.modelContext === "string" ? requestBody.modelContext.slice(0, 5000) : "";
+
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Please sign in to chat." }, { status: 401 });
+  const requestedFileIds = Array.isArray(requestBody.uploadedFileIds) ? requestBody.uploadedFileIds : [];
+  if (requestedFileIds.length > 10 || requestedFileIds.some((id) => !isUploadedFileId(id))) {
+    return NextResponse.json({ error: "One or more attached file references are invalid." }, { status: 400 });
+  }
+  const uploadedFiles = await resolveUserInputFiles(user.id, requestedFileIds as string[]);
+  if (!regenerate && uploadedFiles.length !== new Set(requestedFileIds as string[]).size) {
+    return NextResponse.json({ error: "An attached file is missing or no longer available." }, { status: 400 });
+  }
+  const session = getConversationSession(user.id, conversationId);
+  if (session && (session.mode !== mode || session.mode_isolated !== 1)) {
+    return NextResponse.json({ error: "This conversation is read-only because it predates mode isolation. Start a new chat in this mode to keep context separate." }, { status: 409 });
+  }
+
+  try {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (event: unknown) => {
+          if (event && typeof event === "object" && "type" in event && event.type === "skill_artifact" && "artifact" in event) {
+            const artifact = event.artifact as Record<string, unknown>;
+            if (artifact.kind === "chess_board" && typeof artifact.gameId === "string" && typeof artifact.fen === "string") {
+              saveChessGameState(user.id, conversationId, {
+                gameId: artifact.gameId,
+                fen: artifact.fen,
+                moves: [],
+                mood: typeof artifact.mood === "string" ? artifact.mood : "relaxed",
+                skillLevel: typeof artifact.skillLevel === "number" ? artifact.skillLevel : 8,
+                active: true,
+                status: "ongoing",
+              });
+            }
+          }
+          if (!cancelled) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        };
+        void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, onEvent: send })
+          .then((response) => send({ type: "done", response }))
+          .catch((error) => {
+            send({ type: "error", error: publicChatError(error) });
+            console.error("Chat response generation failed.", error);
+          })
+          .finally(() => {
+            if (!cancelled) controller.close();
+          });
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "Unauthorized") {
+      return NextResponse.json({ error: "Please sign in to chat." }, { status: 401 });
+    }
+
+    if (error instanceof Error && error.message.startsWith("Add your API key")) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
+    console.error("Chat response generation failed.", error);
+    return NextResponse.json(
+      { error: publicChatError(error) },
+      { status: 500 }
+    );
+  }
+}

@@ -1,107 +1,83 @@
-# Hina v4
+# Hina
 
-Hina is a local AI workspace made up of a Next.js web app, a Node.js
-WebSocket gateway, and a Python model host. The model host connects AI
-providers and Model Context Protocol (MCP) tools to the chat UI.
+Hina is a self-hosted, mode-aware chat app built with Next.js. It supports streamed AI conversations, configurable model and search providers, Python skills, image search, voice, chess, and local file workflows. Chat accounts, settings, and conversation data are stored locally.
 
-## Quick start
+## Requirements
 
-Run the launcher without arguments to see the available commands:
+- Node.js compatible with Next.js 16
+- npm
+- Python 3 for executable skills
+- Optional: Stockfish for chess and `requirements.txt` packages for Python skills
 
-```bash
-./hina.sh
-```
-
-Check prerequisites and start the full local stack:
+## Run locally
 
 ```bash
-./hina.sh doctor
-./hina.sh start
+./hina.sh run
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Stop the app, gateway,
-and model host with:
+Open the address printed by the runner (usually <http://localhost:3000>). The SQLite database is stored at `data/app.db`; the `data/` directory contains local app data and is excluded from Git.
+
+The first run installs Node packages, creates `.venv`, installs `requirements.txt`, generates the Prisma client, and applies pending migrations. Later runs check the required tools and Python packages, then reuse completed setup unless the dependency files change.
+
+The runner prefers port `3000`. If that port is occupied or reserved, it selects an available port and prints the address. Set `HINA_PORT` to choose a different preferred port; the selected port is saved for tunnel routing.
+
+## Configure
+
+Sign in and open Settings to configure the chat model endpoint and credentials. Search and image-search providers can also be configured there or with the provider environment variables used by the server.
+
+Set `JWT_SECRET` (or `AUTH_SECRET`) to a long, random value before exposing the app outside a local development environment. The current code includes a development fallback, so deployments must set a secret explicitly. Keep `.env` files, API keys, logs, and database files out of commits.
+
+Install Python skill dependencies into the Python environment used by the app:
 
 ```bash
-./hina.sh stop
+python -m pip install -r requirements.txt
 ```
 
-The first start creates the `python/hinav4` virtual environment, installs
-Python dependencies from [`requirements.txt`](./requirements.txt), and runs
-`npm ci` for the frontend. The launcher reuses these installs until the
-dependency manifests change. Node.js/npm and Python 3 with venv support must be
-installed on the system first.
+To use Stockfish, install it separately and ensure the executable is on `PATH`. If needed, set `STOCKFISH_PATH` when starting the app.
 
-## Launcher commands
-
-| Command | Description |
-| --- | --- |
-| `./hina.sh` or `./hina.sh help` | Show all available commands. |
-| `./hina.sh start` | Install missing dependencies and start Hina locally. |
-| `./hina.sh start-agent` | Start only the Python model host when the gateway is already running. |
-| `./hina.sh stop` | Stop services managed by the launcher. |
-| `./hina.sh restart` | Restart Hina in its current local or exposed mode. |
-| `./hina.sh status` | Show app, model host, gateway, proxy, and tunnel status. |
-| `./hina.sh logs <service>` | Follow app, gateway, proxy, or tunnel logs. |
-| `./hina.sh doctor` | Check required tools and local configuration. |
-| `./hina.sh install-tunnel [provider]` | Install cloudflared or ngrok. |
-| `./hina.sh auth-ngrok <authtoken>` | Configure ngrok authentication. |
-| `./hina.sh expose [provider]` | Start Hina behind a private tunnel link. |
-| `./hina.sh link` | Print the active private tunnel link again. |
-| `./hina.sh unexpose` | Stop the tunnel and return to local mode. |
-
-Exposing Hina makes the local app and its connected tools reachable through
-the private link. Share it only with people you trust, and run
-`./hina.sh unexpose` when it is no longer needed.
-
-## Components and ports
-
-| Component | Location | Default |
-| --- | --- | --- |
-| Web app | [`hinav4-frontend/`](./hinav4-frontend/) | `http://localhost:3000` |
-| WebSocket gateway | [`server/gateway.mjs`](./server/gateway.mjs) | `127.0.0.1:8787` |
-| Private tunnel proxy | [`server/expose-proxy.mjs`](./server/expose-proxy.mjs) | `127.0.0.1:8080` |
-| Python model host | [`python/mcp_helper/model_host.py`](./python/mcp_helper/model_host.py) | Connects to the local gateway |
-| MCP configuration | [`python/mcp_helper/mcp_servers.json`](./python/mcp_helper/mcp_servers.json) | Local configuration |
-
-The web and gateway ports can be changed with `HINA_WEB_PORT` and
-`HINA_GATEWAY_PORT`. The proxy uses `HINA_PROXY_PORT` or defaults to 8080. For
-automatic tunnels, the launcher selects a nearby free port if 8080 is occupied.
-For a named tunnel, set `HINA_PROXY_PORT` to the port configured in its route.
-The gateway binds to loopback by default. Do not expose it directly to an
-untrusted network; use the launcher's `expose` command instead.
-
-## Configuration
-
-- Add at least one AI provider key to a local `.env` file or the environment.
-  The model host reads configuration from the repository root and
-  `python/mcp_helper/`. Never commit credentials.
-- Configure MCP servers in
-  [`python/mcp_helper/mcp_servers.json`](./python/mcp_helper/mcp_servers.json).
-  Some entries contain local paths; update them if the repository is moved.
-- The model host connects to the local gateway by default. For a custom
-  connection, configure `HINA_UI_WS` and `NEXT_PUBLIC_CHAT_WS_URL` consistently.
-- Optional npm-based MCP servers are downloaded by `npx` when first used.
-
-## Local data
-
-Conversation history and model state are stored under
-`python/mcp_helper/data/`. Generated files and research caches use
-`python/outputs/` and `python/search_data/`. Runtime databases, temporary
-state, logs, caches, virtual environments, and build products are excluded by
-the root `.gitignore`; back up anything important from those locations
-separately.
-
-## Documentation and development
-
-- [Architecture and repository map](./hina_struct.md)
-- [Practical feature checklist](./Hina_v4_practical_feature_checklist.md)
-- [Frontend documentation](./hinav4-frontend/README.md)
-- [Python model runtime](./python/mcp_helper/README.md)
-
-To build the frontend:
+## Common commands
 
 ```bash
-cd hinav4-frontend
-npm run build
+./hina.sh run               # setup and launch the development server
+./hina.sh build             # build for production
+./hina.sh start             # launch an existing production build
+./hina.sh prod              # build and launch production
+./hina.sh stop              # stop the managed server
+./hina.sh status            # show server status
+./hina.sh logs --follow     # follow the active server log
+./hina.sh logs all          # show recent logs
+./hina.sh shell             # open a shell with .venv activated
+./hina.sh service install   # install and start a systemd user service
+./hina.sh docker up         # build and run the isolated Docker container
+./hina.sh tunnel start      # open a Cloudflare Quick Tunnel
+./hina.sh tunnel link       # print the currently running tunnel URL
+./hina.sh help              # list all commands
+npm run lint                # lint the project
 ```
+
+### Service mode
+
+`./hina.sh service install` enables Hina for the current user's systemd session. Use `./hina.sh service status`, `./hina.sh service logs --follow`, `./hina.sh service stop`, `./hina.sh service start`, or `./hina.sh service remove` to manage it. To start user services at boot before login, enable systemd lingering for your account with `sudo loginctl enable-linger "$USER"`.
+
+### Docker mode
+
+Docker mode builds Hina into an image and runs it on a bridge network with outbound network access. The container root filesystem and mounted project source are read-only. The database and Next.js cache use writable Docker volumes, and `/tmp` is temporary memory storage. The host home directory, `.env`, and other host folders are not mounted. The app is published on `127.0.0.1` using the preferred port (3000 by default); if it is busy, the next available port is selected. Set `HINA_PORT`, `HINA_BIND`, or `HINA_DOCKER_MEMORY` to adjust these defaults.
+
+Use `./hina.sh docker logs --follow` to inspect container output and `./hina.sh docker remove` to remove the container while keeping its data volumes. `./hina.sh docker up` rebuilds the image and replaces the managed container.
+
+### Cloudflare Tunnel
+
+Install `cloudflared`, set a strong `JWT_SECRET` or `AUTH_SECRET` (at least 32 characters), start Hina, then run `./hina.sh tunnel start`. The runner prints the Quick Tunnel URL; use `./hina.sh tunnel link` to retrieve the current URL later. In chat, ask Hina for its current tunnel link; the `tunnel-link` skill checks the live process and does not reuse stale URLs. Use `./hina.sh tunnel stop` to close it.
+
+The Quick Tunnel URL is public. Hina's login still applies, but share the URL only with people you intend to reach the app.
+
+## Project notes
+
+- `project.md` is the codebase map and change guide.
+- `skills/README.md` explains how to add Python and instruction-only skills.
+- `AGENTS.md` contains repository-specific instructions.
+- Local uploads, generated files, logs, and the SQLite database belong in ignored runtime paths, not commits.
+
+## License
+
+No license is currently specified. Ask the project owner before reusing or redistributing this code.

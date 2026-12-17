@@ -1,0 +1,17 @@
+.git
+.github
+.next
+node_modules
+.venv
+venv
+data
+.hina-run
+.hina-app.log
+*.log
+*.tsbuildinfo
+__pycache__
+*.py[cod]
+.env
+.env.*
+!.env.example
+!.env.*.example

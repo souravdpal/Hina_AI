@@ -1,0 +1,1198 @@
+"use client";
+
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
+import {
+  AudioLines,
+  ArrowDown,
+  Code2,
+  FolderOpen,
+  Menu,
+  Moon,
+  PanelLeft,
+  Plus,
+  Search,
+  Settings,
+  Sun,
+} from "lucide-react";
+import type { AuthResponse, AuthUser } from "@/interface";
+import type { UploadedChatFile } from "@/interface/chat";
+import { ai } from "./ai";
+import { ChatInput, type ComposerCommand } from "./ChatInput";
+import { ChatSidebar } from "./ChatSidebar";
+import { EmptyState } from "./EmptyState";
+import { MessageBubble } from "./MessageBubble";
+import { ActivityCard } from "./ActivityCard";
+import { ModeSelector } from "./ModeSelector";
+import { getSettings, saveSetting, SaveSettingResult } from "./settingsApi";
+import { SettingsModal } from "./SettingsModal";
+import { SearchPanel } from "./SearchPanel";
+import { WorkspacePanel } from "./WorkspacePanel";
+import { speakText } from "./speech";
+import { ChessRoom } from "@/components/chess/ChessRoom";
+import Link from "next/link";
+import type { SkillSummary } from "@/lib/ai/skills";
+import { gameStatus, parseFen, playUci, sanHistory, squareIndex } from "@/components/chess/chess";
+import {
+  CHAT_MODES,
+  ChatStreamEvent,
+  ChatMode,
+  ChatSession,
+  ChatSettings,
+  createEmptySession,
+  DEFAULT_CHAT_SETTINGS,
+  Message,
+  normalizeChatSettings,
+  SkillGuiArtifact,
+} from "./types";
+
+type SubmitOptions = { session?: ChatSession; modelContext?: string; gameId?: string; hideUserInChessRoom?: boolean; silentPrompt?: boolean };
+const CHESS_STORAGE_KEY = "hina-active-chess-games-v1";
+
+function lastChessBoard(session: ChatSession): SkillGuiArtifact | undefined {
+  for (const message of [...session.messages].reverse()) {
+    const board = [...(message.skillArtifacts ?? [])].reverse().find((artifact) => artifact.kind === "chess_board");
+    if (board) return board;
+  }
+  return undefined;
+}
+
+function readSavedChessBoards(): Record<string, SkillGuiArtifact> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CHESS_STORAGE_KEY) || "{}") as Record<string, unknown>;
+    const entries = Object.entries(saved).filter((entry): entry is [string, SkillGuiArtifact] => {
+      const value = entry[1];
+      return Boolean(value && typeof value === "object" && (value as SkillGuiArtifact).kind === "chess_board" && typeof (value as SkillGuiArtifact).fen === "string");
+    });
+    return Object.fromEntries(entries);
+  } catch {
+    return {};
+  }
+}
+
+function restoreChessBoards(sessions: ChatSession[]) {
+  const saved = readSavedChessBoards();
+  return sessions.map((session) => {
+    const board = session.chessState ?? saved[session.id];
+    if (!board) return session;
+    const hasBoard = session.messages.some((message) => message.skillArtifacts?.some((artifact) => artifact.kind === "chess_board" && artifact.gameId === board.gameId));
+    if (hasBoard) return {
+      ...session,
+      messages: session.messages.map((message) => ({
+        ...message,
+        skillArtifacts: message.skillArtifacts?.map((artifact) => artifact.kind === "chess_board" && artifact.gameId === board.gameId ? { ...board, waitingForHina: false } : artifact),
+      })),
+    };
+    return {
+      ...session,
+      messages: [...session.messages, {
+        id: `chess-state-${board.gameId ?? session.id}`,
+        role: "assistant" as const,
+        content: "",
+        timestamp: formatTime(),
+        mode: session.mode,
+        internal: true,
+        skillArtifacts: [{ ...board, waitingForHina: false }],
+      }],
+    };
+  });
+}
+
+function chessMaterial(fen: string) {
+  const values: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+  const { board } = parseFen(fen);
+  return board.reduce((balance, piece) => {
+    if (!piece || piece.toLowerCase() === "k") return balance;
+    const value = values[piece.toLowerCase()] ?? 0;
+    return balance + (piece === piece.toUpperCase() ? value : -value);
+  }, 0);
+}
+
+function chessModelContext(board: SkillGuiArtifact, requireMove: boolean) {
+  const position = parseFen(board.fen ?? "");
+  const status = gameStatus(board.fen ?? "");
+  const balance = chessMaterial(board.fen ?? "");
+  const material = balance > 0 ? `White is ahead by ${balance} points.` : balance < 0 ? `Black is ahead by ${Math.abs(balance)} points.` : "Material is equal.";
+  const lines = [
+    board.active === false ? "[HINA CHESS SUMMARY]" : requireMove ? "[HINA CHESS MOVE REQUIRED]" : "[HINA CHESS CONTEXT]",
+    `game_id: ${board.gameId ?? ""}`,
+    `fen: ${board.fen ?? ""}`,
+    `move_history_san: ${sanHistory(board.moves ?? []).join(" ") || "none"}`,
+    `move_history_uci: ${(board.moves ?? []).join(" ") || "none"}`,
+    `turn: ${position.turn === "w" ? "White" : "Black"}`,
+    `status: ${status}`,
+    `white_material_balance: ${material}`,
+    `Stockfish evaluation from White's perspective: ${board.evaluation || "not evaluated yet"}`,
+    `mood: ${board.mood ?? "relaxed"}`,
+    `skill_level: ${board.skillLevel ?? 8}/20`,
+  ];
+  if (board.summary) lines.push(`summary: ${board.summary}`);
+  if (board.active === false) lines.push("The game has ended. Do not make another move unless the user starts a new game. You can discuss the final position naturally.");
+  else if (requireMove) lines.push("The user just moved. Call stockfish-chess.choose_move using this exact FEN, game_id, and skill_level. Wait for the result, then respond in Hina's natural voice.");
+  else lines.push("This is the current position for conversation. Do not make a move unless the user explicitly asks Hina to move.");
+  return lines.join("\n");
+}
+
+function chessSquareName(uci: string) {
+  return `${uci.slice(0, 2)}–${uci.slice(2, 4)}${uci[4] ? `=${uci[4].toUpperCase()}` : ""}`;
+}
+
+function isCapture(fen: string, move: string) {
+  try {
+    const position = parseFen(fen);
+    const from = squareIndex(move.slice(0, 2));
+    const to = squareIndex(move.slice(2, 4));
+    return Boolean(position.board[to]) || (position.board[from]?.toLowerCase() === "p" && position.ep === move.slice(2, 4) && move[0] !== move[2]);
+  } catch {
+    return false;
+  }
+}
+
+function evaluationCentipawns(evaluation?: string) {
+  if (!evaluation) return null;
+  const mate = evaluation.match(/^(-?)M(\d+)$/i);
+  if (mate) return (mate[1] ? -1 : 1) * 10_000;
+  const pawns = Number(evaluation);
+  return Number.isFinite(pawns) ? pawns * 100 : null;
+}
+
+function isFinishedChessGame(board?: SkillGuiArtifact) {
+  if (!board?.fen || board.active === false || ["checkmate", "stalemate", "draw", "finished", "stopped"].includes((board.gameStatus ?? "").toLowerCase())) return true;
+  try { return gameStatus(board.fen) === "Checkmate" || gameStatus(board.fen).startsWith("Draw"); }
+  catch { return false; }
+}
+
+function formatTime(): string {
+  return new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function formatAttachedFileSize(size: number) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function subscribeTheme(callback: () => void) {
+  window.addEventListener("hina-theme-change", callback);
+  window.addEventListener("storage", callback);
+  return () => {
+    window.removeEventListener("hina-theme-change", callback);
+    window.removeEventListener("storage", callback);
+  };
+}
+
+function getThemeSnapshot(): boolean {
+  const saved = localStorage.getItem("hina-theme");
+  if (saved) return saved === "dark";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+export function ChatWorkspace() {
+  const router = useRouter();
+  const [sessions, setSessions] = useState<ChatSession[]>(() => [createEmptySession("coding")]);
+  const [activeSessionId, setActiveSessionId] = useState<string>("session-default");
+  const [input, setInput] = useState("");
+  const [attachedFiles, setAttachedFiles] = useState<UploadedChatFile[]>([]);
+  const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+  const [fileError, setFileError] = useState("");
+  const [allowCrossModeContext, setAllowCrossModeContext] = useState(false);
+  const isDark = useSyncExternalStore(subscribeTheme, getThemeSnapshot, () => false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [settings, setSettings] = useState<ChatSettings>(DEFAULT_CHAT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceCount, setWorkspaceCount] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [isWaitingForResponse, setIsWaitingForResponse] = useState(false);
+  const [isChessEngineBusy, setIsChessEngineBusy] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [chessStateReady, setChessStateReady] = useState(false);
+  const [historyRetryToken, setHistoryRetryToken] = useState(0);
+  const [historyLoadError, setHistoryLoadError] = useState("");
+  const openNonceRef = useRef(0);
+  const [visionOpenRequest, setVisionOpenRequest] = useState<{ searchId?: string; resultId?: string; index?: number; nonce: number } | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const stopStreamingRef = useRef(false);
+  const responseAnchorRef = useRef<string | null>(null);
+  const stoppedGamesRef = useRef(new Set<string>());
+  const uploadGenerationRef = useRef(0);
+
+  const activeSession =
+    sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+  const visibleMessages = activeSession.messages.filter((message) => !message.internal);
+  const latestMessage = visibleMessages[visibleMessages.length - 1];
+  const currentBoard = lastChessBoard(activeSession);
+  const isChessRoom = Boolean(currentBoard && currentBoard.active !== false);
+  const isTurnActive = isWaitingForResponse || Boolean(streamingMessageId);
+  const activityCardMessage = !isChessRoom && isTurnActive && latestMessage?.role === "assistant" && latestMessage.activityFeed?.length ? latestMessage : null;
+  const hasPendingInteractivePrompt = Boolean(
+    isWaitingForResponse &&
+    latestMessage?.role === "assistant" &&
+    latestMessage.skillArtifacts?.some((artifact) => artifact.kind === "jsx" || artifact.kind === "permission_request"),
+  );
+  // Sync Tailwind .dark class onto <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark);
+  }, [isDark]);
+
+  // Fetch authenticated user & user-scoped settings on mount
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<AuthResponse>) : null))
+      .then((data) => {
+        if (!active) return;
+        if (data?.ok && data.user) {
+          setUser(data.user);
+        } else {
+          router.replace("/login");
+        }
+      })
+      .catch(() => {});
+
+    getSettings()
+      .then((res) => {
+        if (!active || !res?.ok) return;
+        const payload = res.settings ?? res;
+        setSettings(normalizeChatSettings(payload));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  useEffect(() => {
+    let active = true;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    fetch("/api/chat", { cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error(`Chat history request failed (${response.status}).`);
+        return response.json() as Promise<{ conversations?: ChatSession[]; skills?: SkillSummary[] }>;
+      })
+      .then((data) => {
+        if (!active || !data) return;
+        setHistoryLoadError("");
+        setSkills(data.skills ?? []);
+        if (data.conversations?.length) {
+          setSessions(restoreChessBoards(data.conversations));
+          setActiveSessionId(data.conversations[0].id);
+        }
+        setChessStateReady(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setHistoryLoadError("Saved conversations are still on this device, but the history service did not load them.");
+        setChessStateReady(true);
+        if (historyRetryToken === 0) retryTimer = setTimeout(() => { if (active) setHistoryRetryToken(1); }, 1000);
+      });
+    return () => { active = false; if (retryTimer) clearTimeout(retryTimer); };
+  }, [historyRetryToken]);
+
+  useEffect(() => {
+    if (!chessStateReady) return;
+    const games = Object.fromEntries(sessions.flatMap((session) => {
+      const board = lastChessBoard(session);
+      return board ? [[session.id, board]] : [];
+    }));
+    try { localStorage.setItem(CHESS_STORAGE_KEY, JSON.stringify(games)); } catch { /* Storage can be unavailable in private browsing. */ }
+  }, [sessions, chessStateReady]);
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.replace("/login");
+      router.refresh();
+    }
+  };
+
+  const handleSaveSettings = async (next: ChatSettings): Promise<SaveSettingResult> => {
+    const res = await saveSetting(next);
+    if (res?.ok) {
+      setSettings(normalizeChatSettings(res.settings ?? next));
+    }
+    return res;
+  };
+
+  const toggleTheme = () => {
+    const next = !isDark;
+    localStorage.setItem("hina-theme", next ? "dark" : "light");
+    window.dispatchEvent(new Event("hina-theme-change"));
+  };
+
+  const scrollToBottom = (behavior: ScrollBehavior = "smooth") => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  };
+
+  useEffect(() => {
+    if (responseAnchorRef.current) {
+      if (activeSession.messages.some((message) => message.id === responseAnchorRef.current)) return;
+      responseAnchorRef.current = null;
+    }
+    if (!showScrollBottom) {
+      scrollToBottom("smooth");
+    }
+  }, [activeSession.messages, isWaitingForResponse, showScrollBottom, streamingMessageId]);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distanceFromBottom > 120);
+    if (distanceFromBottom <= 120) responseAnchorRef.current = null;
+  };
+
+  const handleFilesSelected = async (selectedFiles: File[]) => {
+    if (isUploadingFiles || !selectedFiles.length) return;
+    if (attachedFiles.length + selectedFiles.length > 10) {
+      setFileError("Attach up to 10 files to one message.");
+      return;
+    }
+    const uploadGeneration = uploadGenerationRef.current;
+    setFileError("");
+    setIsUploadingFiles(true);
+    try {
+      const form = new FormData();
+      selectedFiles.forEach((file) => form.append("files", file, file.name));
+      const response = await fetch("/api/files", { method: "POST", body: form });
+      const result = await response.json().catch(() => null) as { files?: UploadedChatFile[]; error?: string } | null;
+      if (!response.ok || !result?.files) throw new Error(result?.error || "The files could not be saved.");
+      if (uploadGeneration !== uploadGenerationRef.current) {
+        await Promise.all(result.files.map((file) => fetch(`/api/files?id=${encodeURIComponent(file.id)}`, { method: "DELETE" }).catch(() => undefined)));
+        return;
+      }
+      setAttachedFiles((current) => [...current, ...result.files!]);
+    } catch (error) {
+      if (uploadGeneration === uploadGenerationRef.current) setFileError(error instanceof Error ? error.message : "The files could not be saved.");
+    } finally {
+      if (uploadGeneration === uploadGenerationRef.current) setIsUploadingFiles(false);
+    }
+  };
+
+  const clearPendingAttachments = () => {
+    uploadGenerationRef.current += 1;
+    const files = attachedFiles;
+    setAttachedFiles([]);
+    setIsUploadingFiles(false);
+    setFileError("");
+    void Promise.all(files.map((file) => fetch(`/api/files?id=${encodeURIComponent(file.id)}`, { method: "DELETE" }).catch(() => undefined)));
+  };
+
+  const handleRemoveAttachedFile = (id: string) => {
+    setAttachedFiles((current) => current.filter((file) => file.id !== id));
+    setFileError("");
+    void fetch(`/api/files?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  };
+
+  const handleModeChange = (mode: ChatMode) => {
+    clearPendingAttachments();
+    if (mode === "chess") {
+      startChessGame();
+      return;
+    }
+    stopStreamingRef.current = true;
+    setStreamingMessageId(null);
+    setIsWaitingForResponse(false);
+    const existing = sessions.find((session) => session.mode === mode && session.modeIsolated === true);
+    if (existing) {
+      setActiveSessionId(existing.id);
+      return;
+    }
+    const newSession: ChatSession = { id: `session-${crypto.randomUUID()}`, title: "New conversation", updatedAt: "Just now", mode, modeIsolated: true, messages: [] };
+    setSessions((prev) => [newSession, ...prev]);
+    setActiveSessionId(newSession.id);
+    setInput("");
+  };
+
+  const handleNewChat = () => {
+    clearPendingAttachments();
+    stopStreamingRef.current = true;
+    setStreamingMessageId(null);
+    setIsWaitingForResponse(false);
+
+    const newSession: ChatSession = {
+      id: `session-${Date.now()}`,
+      title: "New conversation",
+      updatedAt: "Just now",
+      mode: activeSession.mode === "chess" ? "coding" : activeSession.mode,
+      modeIsolated: true,
+      messages: [],
+    };
+    setSessions((prev) => [newSession, ...prev]);
+    setActiveSessionId(newSession.id);
+    setInput("");
+  };
+
+  const handleDeleteSession = (id: string) => {
+    setSessions((prev) => {
+      const remaining = prev.filter((s) => s.id !== id);
+      if (remaining.length === 0) return prev;
+      if (activeSessionId === id) {
+        setActiveSessionId(remaining[0].id);
+      }
+      return remaining;
+    });
+  };
+
+  const streamTextIntoMessage = async (
+    sessionId: string,
+    messageId: string,
+    fullText: string
+  ) => {
+    stopStreamingRef.current = false;
+    responseAnchorRef.current = messageId;
+    setStreamingMessageId(messageId);
+    requestAnimationFrame(() => {
+      const container = scrollContainerRef.current;
+      const message = document.getElementById(`chat-message-${messageId}`);
+      if (!container || !message) return;
+      const top = message.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 12;
+      container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    });
+
+    const tokens = fullText.match(/\S+\s*/g) ?? [fullText];
+    const delayMs = tokens.length > 90 ? 16 : 26;
+
+    let accumulated = "";
+    for (let i = 0; i < tokens.length; i++) {
+      if (stopStreamingRef.current) break;
+
+      accumulated += tokens[i];
+      const snapshot = accumulated;
+
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === sessionId
+            ? {
+                ...session,
+                messages: session.messages.map((m) =>
+                  m.id === messageId ? { ...m, content: snapshot } : m
+                ),
+              }
+            : session
+        )
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+
+    setStreamingMessageId(null);
+  };
+
+  const updateChessBoard = (sessionId: string, gameId: string, update: (board: SkillGuiArtifact) => SkillGuiArtifact) => {
+    setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+      ...session,
+      messages: session.messages.map((message) => ({
+        ...message,
+        skillArtifacts: message.skillArtifacts?.map((artifact) => artifact.kind === "chess_board" && artifact.gameId === gameId ? update(artifact) : artifact),
+      })),
+    }));
+  };
+
+  const applyAgentEvent = (sessionId: string, messageId: string, event: ChatStreamEvent) => {
+    if (event.type === "permission_request") {
+      setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+        ...session,
+        messages: session.messages.map((message) => message.id !== messageId ? message : {
+          ...message,
+          skillArtifacts: [...(message.skillArtifacts ?? []), { kind: "permission_request", permissionId: event.id, label: event.title, action: event.action, commandOrPath: event.commandOrPath, risk: event.risk, scope: event.scope }],
+        }),
+      }));
+      return;
+    }
+    if (event.type === "vision_action") {
+      if (event.action === "open") {
+        openNonceRef.current += 1;
+        setVisionOpenRequest({
+          searchId: event.searchId,
+          resultId: event.resultId,
+          index: event.index,
+          nonce: openNonceRef.current,
+        });
+      } else if (event.action === "save" || event.action === "reject") {
+        setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+          ...session,
+          messages: session.messages.map((message) => {
+            if (!message.searches?.length) return message;
+            return {
+              ...message,
+              searches: message.searches.map((search) => {
+                if (search.kind !== "images" || (search.searchId && search.searchId !== event.searchId)) return search;
+                if (event.action === "save") {
+                  const savedIds = [...new Set([...(search.savedIds ?? []), event.resultId])];
+                  return { ...search, savedIds };
+                }
+                return {
+                  ...search,
+                  results: search.results.filter((item) => item.id !== event.resultId),
+                };
+              }),
+            };
+          }),
+        }));
+      }
+      return;
+    }
+    if (event.type === "skill_artifact" && event.artifact.kind === "chess_move") {
+      const { gameId, fen, uciMove } = event.artifact;
+      if (!gameId || !fen || !uciMove) return;
+      setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+        ...session,
+        messages: session.messages.map((message) => ({
+          ...message,
+          skillArtifacts: message.skillArtifacts?.map((artifact) => {
+            if (artifact.kind !== "chess_board" || artifact.gameId !== gameId || artifact.fen !== fen) return artifact;
+            try {
+              return { ...artifact, fen: playUci(fen, uciMove), moves: [...(artifact.moves ?? []), uciMove] };
+            } catch {
+              return artifact;
+            }
+          }),
+        })),
+      }));
+      return;
+    }
+    setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+      ...session,
+      messages: session.messages.map((message) => {
+        if (message.id !== messageId) return message;
+        if (event.type === "status") return { ...message, activityStatus: event.message };
+        if (event.type === "assistant_progress") {
+          const progressMessages = [...(message.progressMessages ?? []), event.message].slice(-4);
+          const activityFeed = [...(message.activityFeed ?? []), { id: `progress-${crypto.randomUUID()}`, kind: "progress" as const, label: event.message }].slice(-16);
+          return { ...message, progressMessages, activityFeed };
+        }
+        if (event.type === "skill_artifact") {
+          const skillArtifacts = [...(message.skillArtifacts ?? []), event.artifact].slice(-40);
+          return { ...message, skillArtifacts };
+        }
+        if (event.type === "tool_start") {
+          const activity = message.activity ?? [];
+          const activityFeed = [...(message.activityFeed ?? []).filter((item) => item.id !== event.id), { id: event.id, kind: "tool" as const, tool: event.tool, label: event.label, status: "running" as const, startedAt: Date.now() }].slice(-16);
+          return { ...message, activityStatus: event.label, activity, activityFeed };
+        }
+        if (event.type === "tool_result") {
+          const activityFeed = [...(message.activityFeed ?? [])];
+          const feedIndex = activityFeed.findIndex((item) => item.id === event.id);
+          const previous = feedIndex >= 0 ? activityFeed[feedIndex] : undefined;
+          const nextFeedItem = { id: event.id, kind: "tool" as const, tool: event.tool, label: event.label, status: event.status, startedAt: previous?.startedAt, elapsedMs: previous?.startedAt ? Math.max(0, Date.now() - previous.startedAt) : undefined };
+          if (feedIndex >= 0) activityFeed[feedIndex] = nextFeedItem;
+          else activityFeed.push(nextFeedItem);
+          const searches = event.search ? [...(message.searches ?? []).filter((item) => item.query !== event.search?.query || item.kind !== event.search?.kind), event.search] : message.searches;
+          return { ...message, activityStatus: event.label, activityFeed: activityFeed.slice(-16), searches };
+        }
+        return message;
+      }),
+    }));
+  };
+
+  const submitQuery = async (rawQuery: string, overrideMode?: ChatMode, options: SubmitOptions = {}) => {
+    const filesForMessage = attachedFiles;
+    const typedQuery = rawQuery.trim();
+    if ((!typedQuery && filesForMessage.length === 0) || isWaitingForResponse || streamingMessageId) return;
+    const userQuery = typedQuery || `Please review the attached ${filesForMessage.length === 1 ? "file" : "files"}.`;
+    responseAnchorRef.current = null;
+
+    const targetSession: ChatSession = options.session ?? (activeSession.modeIsolated === false
+      ? { id: `session-${crypto.randomUUID()}`, title: "New conversation", updatedAt: "Just now", mode: activeSession.mode, modeIsolated: true, messages: [] }
+      : activeSession);
+    const targetSessionId = targetSession.id;
+    const modeForReply: ChatMode = overrideMode ?? targetSession.mode;
+    const activeBoard = lastChessBoard(targetSession);
+    const modelContext = options.modelContext ?? (activeBoard && activeBoard.active !== false ? chessModelContext(activeBoard, false) : undefined);
+    const isFirstUserMessage = targetSession.messages.every((m) => m.role !== "user");
+    const conversationTitle = isFirstUserMessage
+      ? userQuery.length > 36 ? `${userQuery.slice(0, 36)}...` : userQuery
+      : targetSession.title;
+    const allowCrossModeForMessage = allowCrossModeContext;
+    setAllowCrossModeContext(false);
+    setAttachedFiles([]);
+    setFileError("");
+    if (targetSession.id !== activeSession.id) setActiveSessionId(targetSession.id);
+    setInput("");
+    setShowScrollBottom(false);
+
+    const userMessage: Message = {
+      id: `user-${Date.now()}`,
+      role: "user",
+      content: userQuery,
+      timestamp: formatTime(),
+      modelContext,
+      hideInChessRoom: options.hideUserInChessRoom,
+      internal: options.silentPrompt,
+      skillArtifacts: filesForMessage.map((file) => ({
+        kind: "file",
+        fileId: file.id,
+        url: file.url,
+        label: file.filename,
+        filename: file.filename,
+        mimeType: file.mimeType,
+        size: file.size,
+        description: formatAttachedFileSize(file.size),
+      })),
+    };
+    const assistantMsgId = `assistant-${Date.now()}`;
+    const placeholderMessage: Message = {
+      id: assistantMsgId,
+      role: "assistant",
+      content: "",
+      timestamp: formatTime(),
+      mode: modeForReply,
+      activityStatus: "Hina is thinking…",
+      activity: [],
+      searches: [],
+    };
+
+    setSessions((prev) =>
+      prev.some((session) => session.id === targetSessionId) ? prev.map((session) => {
+        if (session.id !== targetSessionId) return session;
+        return {
+          ...session,
+          mode: session.mode,
+          modeIsolated: true,
+          title: conversationTitle,
+          updatedAt: "Just now",
+          messages: [...session.messages, userMessage, placeholderMessage],
+        };
+      }) : [{ ...targetSession, mode: modeForReply, title: conversationTitle, messages: [userMessage, placeholderMessage] }, ...prev]
+    );
+
+    setIsWaitingForResponse(true);
+
+    try {
+      // Tool activity and search results arrive while the model works.
+      const fullResponse = await ai(userQuery, modeForReply, {
+        id: targetSessionId,
+        title: conversationTitle,
+      }, allowCrossModeForMessage, (event) => applyAgentEvent(targetSessionId, assistantMsgId, event), modelContext, options.silentPrompt, filesForMessage);
+      setIsWaitingForResponse(false);
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === targetSessionId
+            ? { ...session, messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, activityStatus: undefined } : message) }
+            : session
+        )
+      );
+
+      await streamTextIntoMessage(targetSessionId, assistantMsgId, fullResponse);
+      setSessions((prev) => prev.map((session) => session.id !== targetSessionId ? session : {
+        ...session,
+        messages: session.messages.map((message) => message.id !== assistantMsgId ? message : {
+          ...message,
+          skillArtifacts: message.skillArtifacts?.map((artifact) => artifact.kind === "chess_board" ? { ...artifact, waitingForHina: false } : artifact),
+        }),
+      }));
+      if (options.gameId) updateChessBoard(targetSessionId, options.gameId, (board) => ({ ...board, waitingForHina: false }));
+      if (settings.autoSpeak) void speakText(fullResponse, settings).catch(() => {});
+    } catch (err) {
+      setIsWaitingForResponse(false);
+      setStreamingMessageId(null);
+      if (options.gameId) updateChessBoard(targetSessionId, options.gameId, (board) => ({ ...board, waitingForHina: false }));
+      const errText = err instanceof Error ? err.message : "Something went wrong. Please try again.";
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === targetSessionId
+            ? { ...session, messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, content: errText, activityStatus: undefined } : message) }
+            : session
+        )
+      );
+    }
+  };
+
+  const handleRegenerateLast = async () => {
+    if (isWaitingForResponse || streamingMessageId) return;
+    const lastUserMessage = [...activeSession.messages]
+      .reverse()
+      .find((m) => m.role === "user");
+    if (!lastUserMessage) return;
+
+    const targetSessionId = activeSession.id;
+    const modeForReply = activeSession.mode;
+    const lastUserFiles: UploadedChatFile[] = (lastUserMessage.skillArtifacts ?? []).flatMap((artifact) => {
+      if (artifact.kind !== "file" || !artifact.fileId || !artifact.url) return [];
+      return [{ id: artifact.fileId, filename: artifact.filename || artifact.label || "upload", size: artifact.size ?? 0, mimeType: artifact.mimeType || "application/octet-stream", url: artifact.url }];
+    });
+    setIsWaitingForResponse(true);
+
+    try {
+      const fullResponse = await ai(lastUserMessage.content, modeForReply, {
+        id: targetSessionId,
+        title: activeSession.title,
+        regenerate: true,
+      }, false, undefined, lastUserMessage.modelContext ?? (modeForReply === "chess" && lastChessBoard(activeSession) ? chessModelContext(lastChessBoard(activeSession)!, false) : undefined), false, lastUserFiles);
+      setIsWaitingForResponse(false);
+
+      const assistantMsgId = `assistant-${Date.now()}`;
+      const placeholder: Message = {
+        id: assistantMsgId,
+        role: "assistant",
+        content: "",
+        timestamp: formatTime(),
+        mode: modeForReply,
+      };
+
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === targetSessionId
+            ? { ...session, messages: [...session.messages, placeholder] }
+            : session
+        )
+      );
+
+      await streamTextIntoMessage(targetSessionId, assistantMsgId, fullResponse);
+    } catch {
+      setIsWaitingForResponse(false);
+      setStreamingMessageId(null);
+    }
+  };
+
+  const handleStopStreaming = () => {
+    stopStreamingRef.current = true;
+    setStreamingMessageId(null);
+  };
+
+  const startChessGameInSession = (session: ChatSession) => {
+    if (isWaitingForResponse || isChessEngineBusy || streamingMessageId) return;
+    const previousBoard = lastChessBoard(session);
+    if (previousBoard?.active && previousBoard.gameId) {
+      stoppedGamesRef.current.add(previousBoard.gameId);
+      updateChessBoard(session.id, previousBoard.gameId, (board) => ({ ...board, active: false, waitingForHina: false, gameStatus: "stopped", summary: "A new game replaced this board." }));
+    }
+    const gameId = `chess-${crypto.randomUUID()}`;
+    const modelContext = [
+      "[HINA CHESS START]",
+      `game_id: ${gameId}`,
+      "mood: relaxed",
+      "skill_level: 8/20",
+      "Create the board by calling chess.start_game with these exact values. Then greet me briefly in Hina's natural voice and invite my first move.",
+    ].join("\n");
+    stoppedGamesRef.current.delete(gameId);
+    void submitQuery("Let's play chess.", session.mode, { session, modelContext, gameId });
+  };
+
+  const startChessGame = () => startChessGameInSession(activeSession);
+
+  const startInlineChessGame = (sessionId: string) => {
+    const session = sessions.find((item) => item.id === sessionId) ?? activeSession;
+    startChessGameInSession(session);
+  };
+
+  const askHinaAboutChessMoment = (sessionId: string, board: SkillGuiArtifact, moments: string[]) => {
+    if (!moments.length) return;
+    const session = sessions.find((item) => item.id === sessionId) ?? activeSession;
+    const prompt = `A notable moment just happened in our chess game: ${moments.join(", ")}. React briefly to the current position in your natural chat voice. Do not make another move.`;
+    void submitQuery(prompt, session.mode, { session, modelContext: chessModelContext(board, false), hideUserInChessRoom: true, silentPrompt: true });
+  };
+
+  const runStockfishReply = async (sessionId: string, board: SkillGuiArtifact, previousEvaluation?: string, moments: string[] = []) => {
+    if (!board.gameId || !board.fen) return;
+    setIsChessEngineBusy(true);
+    updateChessBoard(sessionId, board.gameId, (current) => current.active === false ? current : { ...current, waitingForHina: true, engineError: "" });
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "chess_move",
+          conversationId: sessionId,
+          gameId: board.gameId,
+          fen: board.fenBeforePending || board.fen,
+          moveUci: board.pendingUserMove || board.moves?.[board.moves.length - 1],
+          moves: board.pendingUserMove ? (board.moves ?? []).slice(0, -1) : board.moves ?? [],
+          mood: board.mood ?? "relaxed",
+          skillLevel: board.skillLevel ?? 8,
+        }),
+      });
+      const result = await response.json() as { ok?: boolean; valid?: boolean; error?: string; move?: string; engine_move?: string; evaluation?: string; fen?: string; moves?: string[]; status?: string };
+      if (result.valid === false) {
+        updateChessBoard(sessionId, board.gameId, (current) => ({
+          ...current,
+          fen: board.fenBeforePending || board.fen || current.fen,
+          moves: board.pendingUserMove ? (board.moves ?? []).slice(0, -1) : current.moves,
+          pendingUserMove: undefined,
+          fenBeforePending: undefined,
+          waitingForHina: false,
+          engineError: result.error || "That move isn't legal in the current position.",
+        }));
+        setIsChessEngineBusy(false);
+        return;
+      }
+      if (!response.ok || !result.ok || !result.fen) throw new Error(result.error || "Stockfish could not return a move.");
+      if (stoppedGamesRef.current.has(board.gameId)) return;
+      const nextFen = result.fen;
+      const moves = result.moves ?? [...(board.moves ?? []), ...(result.engine_move ? [result.engine_move] : [])];
+      const finalStatus = gameStatus(nextFen);
+      const nextBoard: SkillGuiArtifact = { ...board, fen: nextFen, moves, evaluation: result.evaluation, waitingForHina: false, engineError: "", active: true, gameStatus: result.status ?? finalStatus, pendingUserMove: undefined, fenBeforePending: undefined };
+      updateChessBoard(sessionId, board.gameId, (current) => current.active === false ? current : nextBoard);
+
+      const notable = [...moments];
+      if (result.engine_move && isCapture(board.fen, result.engine_move)) notable.push("Hina captured a piece");
+      if (finalStatus === "Check") notable.push("Hina gave check");
+      if (finalStatus === "Checkmate" || finalStatus.startsWith("Draw")) notable.push(finalStatus.toLowerCase());
+      if (moves.length === 20) notable.push("the opening transitioned into the middlegame");
+      const oldCp = evaluationCentipawns(previousEvaluation);
+      const newCp = evaluationCentipawns(result.evaluation);
+      if (oldCp !== null && newCp !== null && Math.abs(newCp - oldCp) >= 150) notable.push(`the evaluation swung to ${result.evaluation}`);
+      setIsChessEngineBusy(false);
+      askHinaAboutChessMoment(sessionId, nextBoard, [...new Set(notable)]);
+    } catch (error) {
+      setIsChessEngineBusy(false);
+      if (stoppedGamesRef.current.has(board.gameId)) return;
+      const message = error instanceof Error ? error.message : "Stockfish could not return a move.";
+      updateChessBoard(sessionId, board.gameId, (current) => current.active === false ? current : { ...current, waitingForHina: false, engineError: message });
+    }
+  };
+
+  const handleChessMove = (sessionId: string, board: SkillGuiArtifact, nextFen: string, move: string, mood: string, level: number) => {
+    if (isWaitingForResponse || isChessEngineBusy || streamingMessageId || !board.gameId) return;
+    const history = [...(board.moves ?? []), move];
+    const statusAfterUser = gameStatus(nextFen);
+    const playerMoveNotables = isCapture(board.fen ?? "", move) ? ["you captured a piece"] : [];
+    if (statusAfterUser === "Check") playerMoveNotables.push("you gave check");
+    if (statusAfterUser === "Checkmate" || statusAfterUser.startsWith("Draw")) playerMoveNotables.push(statusAfterUser.toLowerCase());
+    const afterUser: SkillGuiArtifact = { ...board, fen: nextFen, moves: history, mood, skillLevel: level, waitingForHina: true, engineError: "", active: true, pendingUserMove: move, fenBeforePending: board.fen };
+    updateChessBoard(sessionId, board.gameId, () => afterUser);
+    void runStockfishReply(sessionId, afterUser, board.evaluation, playerMoveNotables);
+  };
+
+  const handleChessSettingsChange = (sessionId: string, board: SkillGuiArtifact, mood: string, level: number) => {
+    if (!board.gameId) return;
+    updateChessBoard(sessionId, board.gameId, (current) => ({ ...current, mood, skillLevel: level }));
+    void fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "chess_state", conversationId: sessionId, gameId: board.gameId, mood, skillLevel: level }) });
+  };
+
+  const handleRetryChessMove = (sessionId: string, board: SkillGuiArtifact) => {
+    if (isWaitingForResponse || isChessEngineBusy || streamingMessageId) return;
+    if (!board.pendingUserMove || !board.fenBeforePending) return;
+    void runStockfishReply(sessionId, { ...board, engineError: "" }, board.evaluation);
+  };
+
+  const stopChessGame = (sessionId: string, board: SkillGuiArtifact, resigned = false) => {
+    if (!board.gameId) return;
+    stoppedGamesRef.current.add(board.gameId);
+    let status = "Game stopped";
+    try { status = gameStatus(board.fen ?? ""); } catch { /* Keep the stop label. */ }
+    const allMoves = sanHistory(board.moves ?? []);
+    const moveList = allMoves.length > 14 ? `… ${allMoves.slice(-14).join(" ")}` : allMoves.join(" ") || "no moves";
+    const material = board.fen ? chessMaterial(board.fen) : 0;
+    const edge = material > 0 ? `White had a ${material}-point material edge.` : material < 0 ? `Black had a ${Math.abs(material)}-point material edge.` : "Material was even.";
+    const moveCount = allMoves.length;
+    const summary = `${resigned ? "You resigned" : "Chess game stopped"}. Final position: ${status}. ${moveCount} half-moves: ${moveList}. ${edge} Stockfish evaluation: ${board.evaluation || "not available"}.`;
+    updateChessBoard(sessionId, board.gameId, (current) => ({ ...current, active: false, waitingForHina: false, engineError: "", gameStatus: "stopped", summary }));
+    setIsChessEngineBusy(false);
+    const session = sessions.find((item) => item.id === sessionId) ?? activeSession;
+    const summaryMessage: Message = { id: `chess-summary-${board.gameId}`, role: "assistant", content: summary, timestamp: formatTime(), mode: session.mode };
+    setSessions((prev) => prev.map((item) => item.id !== sessionId || item.messages.some((message) => message.id === summaryMessage.id) ? item : { ...item, messages: [...item.messages, summaryMessage] }));
+    void fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "chess_summary", conversationId: sessionId, title: session.title, summary }),
+    }).catch(() => {});
+  };
+
+  const handleEditUserMessage = (messageId: string, nextContent: string) => {
+    if (isWaitingForResponse || streamingMessageId) return;
+    const targetIndex = activeSession.messages.findIndex((m) => m.id === messageId && m.role === "user");
+    if (targetIndex < 0) return;
+    const trimmedMessages = activeSession.messages.slice(0, targetIndex);
+    const updatedSession: ChatSession = { ...activeSession, messages: trimmedMessages };
+    setSessions((prev) => prev.map((s) => (s.id === activeSession.id ? updatedSession : s)));
+    submitQuery(nextContent, activeSession.mode, { session: updatedSession });
+  };
+
+  const handleComposerSend = (rawValue: string) => {
+    const value = rawValue.trim();
+    if (isChessRoom && currentBoard && /^(?:stop|stop chess|quit chess|quit game|end game|close board)$/i.test(value)) {
+      setInput("");
+      stopChessGame(activeSession.id, currentBoard);
+      return;
+    }
+    if (isChessRoom && currentBoard && /^(?:resign|resign chess)$/i.test(value)) {
+      setInput("");
+      stopChessGame(activeSession.id, currentBoard, true);
+      return;
+    }
+    if (value === "/chess") return startChessGame();
+    if (value === "/voice") { setInput(""); router.push("/call/voice"); return; }
+    if (value === "/search") { setInput(""); setSearchOpen(true); return; }
+    if (value === "/new") { handleNewChat(); return; }
+    if (value === "/help") { setInput("/"); return; }
+    const modeCommand = value.match(/^\/mode\s+(rp|coding|agentic|live)$/);
+    if (modeCommand) { setInput(""); handleModeChange(modeCommand[1] as ChatMode); return; }
+    submitQuery(value);
+  };
+
+  const currentSkills = skills.filter((skill) => skill.mode === "all" || skill.mode === activeSession.mode);
+  const composerCommands: ComposerCommand[] = [
+    { id: "chess", label: "Play chess with Hina", description: "Start an interactive Stockfish game in this chat.", value: "/chess", category: "command" },
+    { id: "search", label: "Search the web or images", description: "Open Hina’s search panel.", value: "/search", category: "command" },
+    { id: "voice", label: "Start a voice call", description: "Talk with Hina using your microphone.", value: "/voice", category: "command" },
+    { id: "new", label: "Start a new chat", description: "Create a clean conversation in this mode.", value: "/new", category: "command" },
+    { id: "help", label: "Show all commands", description: "Open this list of commands and available skills.", value: "/help", category: "command" },
+    ...CHAT_MODES.filter((mode) => mode.id !== "chess").map((mode) => ({ id: `mode-${mode.id}`, label: `Switch to ${mode.label}`, description: mode.description, value: `/mode ${mode.id}`, category: "command" as const })),
+    ...currentSkills.map((skill) => ({ id: skill.id, label: skill.name, description: skill.functions[0]?.description || skill.description, value: `Use the ${skill.id} skill to `, category: "skill" as const })),
+  ];
+
+  const lastReply = [...activeSession.messages].reverse().find((message) => message.role === "assistant" && message.content.trim());
+  const canSuggest = Boolean(lastReply && activeSession.messages[activeSession.messages.length - 1]?.id === lastReply.id && !isWaitingForResponse && !streamingMessageId);
+  const suggestions = !canSuggest || !lastReply ? [] : currentBoard && currentBoard.active !== false && !isFinishedChessGame(currentBoard)
+    ? ["Talk through my last move", "Give me a hint", "What are you planning?"]
+    : lastReply.searches?.some((search) => search.kind === "images")
+      ? ["Find more like these", "Try a different style", "Show the best source"]
+      : /```|\b(code|function|bug|error|typescript|python)\b/i.test(lastReply.content)
+        ? ["Walk me through this", "Show a smaller example", "What should I test next?"]
+        : lastReply.searches?.length
+          ? ["Compare the sources", "Go deeper on this", "What changed most recently?"]
+          : ["Go a little deeper", "Show me an example", "What should I try next?"];
+
+  const chatComposer = <ChatInput
+    value={input}
+    onChange={setInput}
+    onSend={() => handleComposerSend(input)}
+    onStop={handleStopStreaming}
+    isBusy={isWaitingForResponse || isChessEngineBusy || Boolean(streamingMessageId)}
+    isStreaming={Boolean(streamingMessageId)}
+    activeMode={activeSession.mode === "chess" ? "rp" : activeSession.mode}
+    allowCrossModeContext={allowCrossModeContext}
+    onCrossModeContextChange={setAllowCrossModeContext}
+    commands={composerCommands}
+    suggestions={isChessRoom ? [] : suggestions}
+    onSuggestionSelect={(suggestion) => submitQuery(suggestion)}
+    files={attachedFiles}
+    isUploadingFiles={isUploadingFiles}
+    fileError={fileError}
+    onFilesSelected={handleFilesSelected}
+    onRemoveFile={handleRemoveAttachedFile}
+    placeholder={
+      hasPendingInteractivePrompt
+        ? "Answer the interactive prompt above to continue…"
+        : isChessRoom
+          ? "Talk to Hina about the position…"
+          : undefined
+    }
+    disabled={hasPendingInteractivePrompt}
+    compact={isChessRoom}
+  />;
+
+  return (
+    <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+      <ChatSidebar
+        sessions={sessions}
+        activeSessionId={activeSession.id}
+        mobileOpen={mobileSidebarOpen}
+        desktopOpen={desktopSidebarOpen}
+        isDark={isDark}
+        hasApiKey={settings.apiKey.trim().length > 0}
+        user={user}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onSelectSession={(id) => {
+          clearPendingAttachments();
+          stopStreamingRef.current = true;
+          setStreamingMessageId(null);
+          setIsWaitingForResponse(false);
+          setActiveSessionId(id);
+        }}
+        onNewChat={handleNewChat}
+        onDeleteSession={handleDeleteSession}
+        historyError={historyLoadError}
+        onRetryHistory={() => setHistoryRetryToken((value) => value + 1)}
+        onToggleTheme={toggleTheme}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onLogout={handleLogout}
+      />
+
+      {/* Main chat column */}
+      <div className="hina-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Top bar */}
+        <header className="z-20 flex shrink-0 flex-col border-b border-zinc-200/70 bg-white/90 backdrop-blur-md dark:border-white/[0.06] dark:bg-[#131314]/90">
+          <div className="flex h-11 items-center justify-between gap-2 px-3 sm:px-4">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileSidebarOpen(true)}
+                aria-label="Open sidebar"
+                className="rounded-xl p-2 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors lg:hidden"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDesktopSidebarOpen((prev) => !prev)}
+                aria-label="Toggle sidebar"
+                className="hidden rounded-xl p-2 text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-colors lg:inline-flex"
+              >
+                <PanelLeft className="h-5 w-5" />
+              </button>
+
+              {/* Desktop / Tablet inline mode switcher */}
+              <div className="hidden sm:block">
+                {activeSession.mode === "chess" ? <span className="text-xs text-zinc-500">Hina’s conversation</span> : <ModeSelector selectedMode={activeSession.mode} onSelect={handleModeChange} />}
+              </div>
+
+              {/* Mobile brand title */}
+              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 sm:hidden">
+                Hina AI
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button type="button" onClick={() => setWorkspaceOpen((open) => !open)} aria-expanded={workspaceOpen} aria-label="Toggle workspace" title="Workspace" className="relative inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
+                <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" /><span className="hidden md:inline">Workspace</span>{workspaceCount > 0 && <span className="rounded-full bg-sky-500/10 px-1.5 py-0.5 text-[10px] tabular-nums text-sky-600 dark:text-sky-300">{workspaceCount}</span>}
+              </button>
+              <button type="button" onClick={() => setSearchOpen(true)} aria-label="Search web or images" title="Search web or images" className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
+                <Search className="h-4 w-4 text-emerald-600 dark:text-emerald-400" /><span className="hidden md:inline">Search</span>
+              </button>
+              <Link href="/call/voice" title="Voice call" className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 dark:border-violet-500/30 bg-violet-50 dark:bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/20 transition-colors">
+                <AudioLines className="h-4 w-4" /><span className="hidden sm:inline">Voice call</span>
+              </Link>
+              <Link href="/skills" title="Run skills without a model" className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
+                <Code2 className="h-4 w-4 text-violet-500" /><span className="hidden md:inline">Skill Lab</span>
+              </Link>
+              <button
+                type="button"
+                onClick={handleNewChat}
+                aria-label="New chat"
+                title="New chat"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors sm:hidden"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Open settings"
+                title="Settings (API key & completion)"
+                className="relative inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+              >
+                <Settings className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
+                <span className="hidden md:inline">Settings</span>
+                {settings.apiKey.trim().length > 0 && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={isDark ? "Switch to white mode" : "Switch to dark mode"}
+                title={isDark ? "Switch to white mode" : "Switch to dark mode"}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+              >
+                {isDark ? (
+                  <>
+                    <Sun className="h-4 w-4 text-amber-400" />
+                    <span className="hidden sm:inline">Light</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="h-4 w-4 text-indigo-500" />
+                    <span className="hidden sm:inline">Dark</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile mode switcher row */}
+          {activeSession.mode !== "chess" && <div className="flex justify-center px-3 pb-2 sm:hidden">
+            <ModeSelector
+              selectedMode={activeSession.mode}
+              onSelect={handleModeChange}
+            />
+          </div>}
+        </header>
+
+        {/* Messages viewport */}
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+
+          {isChessRoom ? <ChessRoom
+            board={currentBoard}
+            messages={activeSession.messages}
+            busy={isWaitingForResponse || isChessEngineBusy || Boolean(streamingMessageId)}
+            suggestions={suggestions}
+            onMove={(board, fen, move, mood, level) => handleChessMove(activeSession.id, board, fen, move, mood, level)}
+            onSettingsChange={(board, mood, level) => handleChessSettingsChange(activeSession.id, board, mood, level)}
+            onNewGame={() => startInlineChessGame(activeSession.id)}
+            onStopGame={() => currentBoard && stopChessGame(activeSession.id, currentBoard)}
+            onResign={() => currentBoard && stopChessGame(activeSession.id, currentBoard, true)}
+            onRetryEngine={(board) => handleRetryChessMove(activeSession.id, board)}
+            playerName={user?.name || "You"}
+            composer={chatComposer}
+            onSuggestion={(suggestion) => submitQuery(suggestion)}
+          /> : <div className="chat-restored-enter relative min-h-0 flex-1 overflow-hidden">
+            <div ref={scrollContainerRef} onScroll={handleScroll} className="h-full overflow-y-auto px-3 py-4 sm:px-6 sm:py-4 chat-scroll">
+              <div className="mx-auto w-full max-w-3xl space-y-7 pb-6">
+                {visibleMessages.length === 0 ? <EmptyState activeMode={activeSession.mode} onSelectMode={handleModeChange} /> : visibleMessages.map((msg, idx) => {
+                  const isLastAssistant = msg.role === "assistant" && idx === visibleMessages.length - 1;
+                  const isStreaming = msg.id === streamingMessageId;
+                  const userPrompt = visibleMessages.slice(0, idx).reverse().find((message) => message.role === "user")?.content;
+                  return <React.Fragment key={msg.id}><MessageBubble
+                    message={msg}
+                    conversationId={activeSession.id}
+                    settings={settings}
+                    userPrompt={userPrompt}
+                    isStreaming={isStreaming}
+                    externalOpenRequest={visionOpenRequest}
+                    onVisionFollowup={(prompt) => submitQuery(prompt)}
+                    chessBusy={isWaitingForResponse || isChessEngineBusy || Boolean(streamingMessageId)}
+                    onRegenerate={isLastAssistant ? handleRegenerateLast : undefined}
+                    onEdit={msg.role === "user" && !isWaitingForResponse && !streamingMessageId ? handleEditUserMessage : undefined}
+                    onChessMove={(board, fen, move, mood, level) => handleChessMove(activeSession.id, board, fen, move, mood, level)}
+                    onChessSettingsChange={(board, mood, level) => handleChessSettingsChange(activeSession.id, board, mood, level)}
+                    onChessNewGame={() => startInlineChessGame(activeSession.id)}
+                  /></React.Fragment>;
+                })}
+              </div>
+            </div>
+          </div>}
+
+          {/* Scroll to bottom floating pill */}
+          {showScrollBottom && !isChessRoom && (
+            <button
+              type="button"
+              onClick={() => {
+                responseAnchorRef.current = null;
+                setShowScrollBottom(false);
+                scrollToBottom("smooth");
+              }}
+              aria-label="Scroll to latest message"
+              className="absolute bottom-4 right-6 z-10 inline-flex items-center gap-1.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 shadow-lg backdrop-blur-sm hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-all"
+            >
+              <ArrowDown className="h-3.5 w-3.5" />
+              <span>Latest</span>
+            </button>
+          )}
+        </div>
+
+        {/* Sticky bottom composer */}
+        {!isChessRoom && <div className="z-20 shrink-0">{chatComposer}</div>}
+      </div>
+
+      <WorkspacePanel open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} conversationId={activeSession.id} networkPolicy={settings.sandboxNetworkPolicy} onCount={setWorkspaceCount} />
+
+      {settingsOpen && (
+        <SettingsModal
+          initialSettings={settings}
+          onSave={handleSaveSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      <SearchPanel open={searchOpen} initialQuery={input} onClose={() => setSearchOpen(false)} />
+    </div>
+  );
+}

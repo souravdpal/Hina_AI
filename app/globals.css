@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    overscroll-behavior-y: none;
+  }
+}
+
+/* Subtle custom scrollbars for light & dark modes */
+.chat-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.25);
+  border-radius: 9999px;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.45);
+}
+
+@keyframes blink-caret {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.streaming-caret {
+  display: inline-block;
+  width: 0.45rem;
+  height: 1.05em;
+  margin-left: 0.15rem;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  animation: blink-caret 0.9s steps(1, end) infinite;
+}
+
+@keyframes agent-note-in {
+  from { opacity: 0; transform: translateY(5px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes thinking-glow {
+  0%, 100% { filter: drop-shadow(0 0 0 rgba(99, 102, 241, 0)); }
+  50% { filter: drop-shadow(0 0 5px rgba(99, 102, 241, 0.7)); }
+}
+
+.agent-note {
+  animation: agent-note-in 240ms ease-out both;
+}
+
+.thinking-orbit {
+  display: inline-flex;
+  animation: thinking-glow 1.8s ease-in-out infinite;
+}
+
+@keyframes chess-room-enter {
+  from { opacity: 0; transform: translateY(8px) scale(.995); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.chess-room-enter {
+  animation: chess-room-enter 220ms ease-out both;
+}
+
+.chat-restored-enter {
+  animation: agent-note-in 180ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-note,
+  .thinking-orbit {
+    animation: none;
+  }
+  .chess-room-enter {
+    animation: none;
+  }
+  .chat-restored-enter {
+    animation: none;
+  }
+}
+
+/* Clean neutral canvas matching Gemini / ChatGPT aesthetic */
+.hina-canvas {
+  background-color: #ffffff;
+}
+
+.dark .hina-canvas {
+  background-color: #131314;
+}

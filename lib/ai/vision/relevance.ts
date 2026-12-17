@@ -1,0 +1,222 @@
+import { imageQueryTokens } from "./query_understanding";
+import type { ImageQuerySpec, VisionImageResult } from "./types";
+
+const SPAM_OR_NON_PHOTO_RE = /\b(?:meme|memes|gif|gifs|sticker|stickers|emoji|clipart|cross[- ]?stitch|embroidery|fan\s*edit|fanart|fan\s*art|collage|t-shirt|hoodie|merch|mug|phone\s*case|poster\s+print|sponsored|advertisement|promo\s*banner)\b/i;
+
+const WATERMARK_DOMAINS = /(?:shutterstock\.com|istockphoto\.com|alamy\.com|123rf\.com|dreamstime\.com|depositphotos\.com|vecteezy\.com)$/i;
+
+export interface SemanticEvaluation {
+  semanticScore: number;
+  subjectCoverage: number;
+  intentAlignment: number;
+  exclusionPenalty: number;
+  method: "clip" | "lexical_intent" | "hybrid";
+  clipScore?: number;
+  rejectReason?: string;
+}
+
+export function buildSemanticIntentPrompt(spec: ImageQuerySpec): string {
+  const parts = [
+    spec.subjectIdentity || spec.subject,
+    spec.category !== "general" ? spec.category : "",
+    ...spec.style,
+    ...spec.visualAttributes,
+  ].filter(Boolean);
+  return parts.join(", ");
+}
+
+/**
+ * Optional CLIP / Vision-Language embedding scorer.
+ * Calls a configured CLIP scoring endpoint (`HINA_CLIP_ENDPOINT`) when available.
+ * Returns a map of resultId -> cosine similarity normalized to [0, 1].
+ */
+export async function scoreCandidatesWithClip(
+  spec: ImageQuerySpec,
+  candidates: VisionImageResult[],
+  options: { endpoint?: string; fetchFn?: typeof fetch; timeoutMs?: number } = {},
+): Promise<{ scores: Map<string, number>; enabled: boolean }> {
+  const endpoint = (options.endpoint ?? process.env.HINA_CLIP_ENDPOINT ?? "").trim();
+  if (!endpoint || !candidates.length) {
+    return { scores: new Map(), enabled: false };
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const intentPrompt = buildSemanticIntentPrompt(spec);
+  if (!intentPrompt) return { scores: new Map(), enabled: false };
+
+  try {
+    const response = await fetchFn(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(process.env.HINA_CLIP_API_KEY?.trim()
+          ? { Authorization: `Bearer ${process.env.HINA_CLIP_API_KEY.trim()}` }
+          : {}),
+      },
+      body: JSON.stringify({
+        query: intentPrompt,
+        exclusions: spec.exclusions,
+        images: candidates.slice(0, 32).map((item) => ({
+          id: item.id,
+          url: item.thumbnailUrl || item.imageUrl,
+          title: item.title,
+        })),
+      }),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 6_000),
+      cache: "no-store",
+    });
+    if (!response.ok) return { scores: new Map(), enabled: false };
+
+    const data = (await response.json()) as { scores?: Record<string, number> };
+    const scores = new Map<string, number>();
+    if (data?.scores && typeof data.scores === "object") {
+      for (const [id, rawScore] of Object.entries(data.scores)) {
+        const val = Number(rawScore);
+        if (Number.isFinite(val)) {
+          scores.set(id, Math.max(0, Math.min(1, val)));
+        }
+      }
+    }
+    return { scores, enabled: scores.size > 0 };
+  } catch {
+    return { scores: new Map(), enabled: false };
+  }
+}
+
+export function evaluateSemanticRelevance(
+  result: VisionImageResult,
+  spec: ImageQuerySpec,
+): SemanticEvaluation {
+  const haystack = `${result.title} ${result.content} ${result.source ?? ""} ${result.attribution ?? ""} ${result.url} ${result.imageUrl}`.toLowerCase();
+  const titleAndDesc = `${result.title} ${result.content}`.toLowerCase();
+
+  const subjectRaw = (spec.subjectIdentity || spec.subject || "").trim().toLowerCase();
+  const subjectTokens = imageQueryTokens(subjectRaw);
+
+  if (!subjectTokens.length) {
+    return {
+      semanticScore: 0,
+      subjectCoverage: 0,
+      intentAlignment: 0,
+      exclusionPenalty: 0,
+      method: "lexical_intent",
+      rejectReason: "missing subject identity",
+    };
+  }
+
+  // 1. Subject identity coverage
+  const matchedTokens = subjectTokens.filter((token) => haystack.includes(token));
+  const titleMatched = subjectTokens.filter((token) => titleAndDesc.includes(token));
+  let subjectCoverage = matchedTokens.length / subjectTokens.length;
+
+  // For multi-word names/subjects (e.g., "Emilia Clarke"), require all core tokens
+  // so another person sharing only the first or last name cannot sneak through.
+  if (subjectTokens.length === 2 && matchedTokens.length < 2) {
+    return {
+      semanticScore: subjectCoverage * 0.4,
+      subjectCoverage,
+      intentAlignment: 0,
+      exclusionPenalty: 0,
+      method: "lexical_intent",
+      rejectReason: "subject identity did not match",
+    };
+  }
+  if (subjectTokens.length > 2 && subjectCoverage < 0.65) {
+    return {
+      semanticScore: subjectCoverage * 0.45,
+      subjectCoverage,
+      intentAlignment: 0,
+      exclusionPenalty: 0,
+      method: "lexical_intent",
+      rejectReason: "subject identity did not match",
+    };
+  }
+
+  // Bonus for exact phrase match or title match
+  if (subjectRaw.length > 3 && titleAndDesc.includes(subjectRaw)) {
+    subjectCoverage = Math.min(1, subjectCoverage + 0.1);
+  } else if (titleMatched.length === 0) {
+    // Subject only appeared in URL/source, not in title or description: slightly weaker confidence
+    subjectCoverage = Math.max(0.55, subjectCoverage * 0.85);
+  }
+
+  // 2. Exclusions & spam/fan-edit/ad check
+  const requestedText = [spec.rawRequest ?? "", spec.category, ...spec.style].join(" ").toLowerCase();
+  const wantsNonPhoto = /\b(?:gif|meme|sticker|logo|icon|illustration|clipart|fanart|wallpaper)\b/i.test(requestedText);
+
+  if (!wantsNonPhoto && SPAM_OR_NON_PHOTO_RE.test(`${result.title} ${result.content}`)) {
+    return {
+      semanticScore: 0.1,
+      subjectCoverage,
+      intentAlignment: 0,
+      exclusionPenalty: 1,
+      method: "lexical_intent",
+      rejectReason: "excluded non-photo or spam category",
+    };
+  }
+
+  for (const excluded of spec.exclusions) {
+    const clean = excluded.trim().toLowerCase();
+    if (!clean || ["fan edits", "memes", "unrelated people", "advertisements"].includes(clean)) continue;
+    if (titleAndDesc.includes(clean)) {
+      return {
+        semanticScore: 0.15,
+        subjectCoverage,
+        intentAlignment: 0,
+        exclusionPenalty: 1,
+        method: "lexical_intent",
+        rejectReason: `matched user exclusion (${clean})`,
+      };
+    }
+  }
+
+  let exclusionPenalty = 0;
+  try {
+    const imgHost = new URL(result.imageUrl).hostname.toLowerCase();
+    const pageHost = new URL(result.url).hostname.toLowerCase();
+    if (WATERMARK_DOMAINS.test(imgHost) || WATERMARK_DOMAINS.test(pageHost)) {
+      exclusionPenalty += 0.22;
+    }
+  } catch { /* ignore */ }
+
+  // 3. Intent & style alignment
+  const intentTerms = [
+    ...(spec.category !== "general" ? [spec.category] : []),
+    ...spec.style,
+    ...spec.visualAttributes,
+  ]
+    .flatMap((term) => imageQueryTokens(term))
+    .filter((term, idx, arr) => arr.indexOf(term) === idx);
+
+  let intentAlignment = 0.65; // Neutral baseline when general query has no style qualifiers
+  if (intentTerms.length > 0) {
+    const matchedIntent = intentTerms.filter((term) => haystack.includes(term));
+    intentAlignment = 0.35 + 0.65 * (matchedIntent.length / intentTerms.length);
+  }
+
+  // Style/aspect harmony boost
+  if ((spec.category === "portrait" || spec.category === "photoshoot") && result.width && result.height) {
+    const aspect = result.width / result.height;
+    if (aspect <= 1.2) intentAlignment = Math.min(1, intentAlignment + 0.08);
+  }
+
+  // 4. Combine lexical intent with CLIP score when available
+  const lexicalScore = Math.max(0, Math.min(1, subjectCoverage * 0.68 + intentAlignment * 0.32 - exclusionPenalty));
+  let semanticScore = lexicalScore;
+  let method: SemanticEvaluation["method"] = "lexical_intent";
+
+  if (typeof result.clipScore === "number" && Number.isFinite(result.clipScore)) {
+    // Keep subject identity anchor strong (35% lexical subject/intent + 65% CLIP)
+    semanticScore = Math.max(0, Math.min(1, result.clipScore * 0.65 + lexicalScore * 0.35 - exclusionPenalty * 0.5));
+    method = "hybrid";
+  }
+
+  return {
+    semanticScore,
+    subjectCoverage,
+    intentAlignment,
+    exclusionPenalty,
+    method,
+    ...(typeof result.clipScore === "number" ? { clipScore: result.clipScore } : {}),
+  };
+}

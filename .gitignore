@@ -1,70 +1,45 @@
-# Local credentials
+# Dependencies and framework output
+/node_modules/
+/.next/
+/out/
+/build/
+/dist/
+/coverage/
+/.turbo/
+/.vercel/
+
+# Local environment and credentials. Keep examples in version control.
 .env
 .env.*
 !.env.example
+!.env.*.example
 
-# Python environments, bytecode, and test caches
-python/hinav4/
-**/.venv/
-**/venv/
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.cache/
-.tox/
-.coverage
-htmlcov/
-
-# Local databases and runtime state
+# Hina runtime data, user uploads/exports, databases, and local server state
+/data/
+/.hina-run/
+/.hina-app.log
 *.db
 *.db-*
 *.sqlite
 *.sqlite-*
-*.sqlite3
-*.sqlite3-*
-/python/mcp_helper/data/
-/python/data/workspaces/
-
-# Generated outputs, research caches, and browser profiles
-**/search_data/
-/python/outputs/
-**/artifacts/
-**/.chrome_profile/
-*.pdf
-
-# Temporary files and logs
-*.tmp
-*.temp
 *.log
-*.bak
-*.orig
-*.rej
-tmp/
-temp/
+*.log.*
 
-# Node build products
-**/node_modules/
-**/.next/
-**/.turbo/
-**/out/
-**/dist/
-**/build/
-**/coverage/
+# Python generated files and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+
+# Generated TypeScript / Next.js files
 *.tsbuildinfo
+/next-env.d.ts
 
 # OS and editor files
 .DS_Store
 Thumbs.db
-*.swp
-*~
-
-# hina.sh runtime files
-/.hina-run/
-.hina-app.pid
-.hina-model-host.pid
-.hina-app.log
+.idea/
 .vscode/
-.codex
-.agents
+node_modules

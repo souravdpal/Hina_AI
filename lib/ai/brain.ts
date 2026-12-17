@@ -1,0 +1,1203 @@
+import { getSessionUser } from "../auth/session";
+import { getSettings } from "../setting/settings";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import {
+  appendConversationMessage,
+  getConversationHistory,
+  getConversationMessages,
+  getPlayerHistoryMap,
+  removeRepliesAfterLatestUser,
+  saveLongTermMemory,
+  savePlayerProgress,
+  searchPastConversationMessages,
+  searchLongTermMemories,
+  searchOtherModeContext,
+} from "./memory";
+import { getModeSkills, getSkillRegistry, loadModeSkill, runSkillFunction } from "./skills";
+import { decideTurnCapabilities } from "./decision";
+import { requestPermission } from "./permissions";
+import { groundImageQuery, requestedImageCount, searchForUser, searchWebWithImages, type SearchKind, type SearchResponse } from "./search";
+import { imageSearchAnchor } from "./image-relevance";
+import { searchVisionGallery } from "./vision/gallery";
+import { isImageFollowup, understandImageRequest } from "./vision/query_understanding";
+import { getLatestVisionSearchSession, linkVisionSearchToMessage, visionResultsForChat } from "./vision/store";
+import type { VisionSearchSession } from "./vision/types";
+import type { ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
+import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
+
+type ChatMessage = {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_call_id?: string;
+  tool_calls?: ToolCall[];
+};
+
+interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+type SkillToolTarget = { skillId: string; skillName: string; functionName: string };
+type SkillTool = { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } };
+
+interface ChatCompletionResponse {
+  choices: { message: { role: string; content: string | null; tool_calls?: ToolCall[] } }[];
+}
+
+const MODEL_REQUEST_TIMEOUT_MS = 48_000;
+
+const SHARED_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "web_search",
+      description: "Search for current web sources or images. For this web_search tool, use image_count only when kind is images; this is different from the dedicated skill_web_search_search_images tool, which uses max_results. Keep the exact person or subject named by the user and return fewer results rather than unrelated images.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "A focused web or image search query." },
+          kind: { type: "string", enum: ["web", "images"], description: "Search for web pages or image results. Defaults to web." },
+          image_count: { type: "integer", minimum: 1, maximum: 90, description: "Requested number of images, up to 90. Use only for image searches; match the quantity the user asked for." },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_past_conversations",
+      description: "Search earlier chats from this same mode only.",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string", description: "Distinctive names or words from the earlier discussion." } },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "save_long_term_memory",
+      description: "Save a durable, useful fact to this mode's private long-term memory. Save stable preferences, ongoing goals, and project decisions; do not save raw links, citations, search output, tool traces, temporary details, or assumptions. Memories are not shared with other modes. Save roleplay facts only as fictional continuity in RP mode.",
+      parameters: {
+        type: "object",
+        properties: {
+          entity: { type: "string", description: "Who or what this fact is about (for example user, Marcus, or Project Atlas)." },
+          attribute: { type: "string", description: "A short stable key such as preferred_name, favorite_genre, status, or goal." },
+          value: { type: "string", description: "The concise current value for this attribute." },
+          content: { type: "string", description: "A natural-language fact with enough context to recall it correctly." },
+          category: { type: "string", enum: ["profile", "preference", "goal", "project", "roleplay", "general"] },
+          importance: { type: "integer", minimum: 1, maximum: 5 },
+        },
+        required: ["entity", "attribute", "value", "content", "category", "importance"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_long_term_memory",
+      description: "Search saved memories from this mode only.",
+      parameters: {
+        type: "object",
+        properties: { query: { type: "string", description: "Names, topics, or details to look up." } },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_skills",
+      description: "Without skill_name, list skills available in the current mode. With an exact listed skill id, load its full Markdown workflow instructions before doing that specialized work. Skills from other modes cannot be loaded.",
+      parameters: { type: "object", properties: { skill_name: { type: "string", description: "Exact skill id from the available skill index. Omit this field to list skills." } }, additionalProperties: false },
+    },
+  },
+];
+
+const CROSS_MODE_TOOL = {
+  type: "function",
+  function: {
+    name: "search_other_mode_context",
+      description: "Search the user's other mode memories and chats when they explicitly ask you to look there, name another mode, or enable Other modes for this message. Cross-mode results are temporary context for this reply; do not copy them into this mode's memory unless the user asks.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false },
+  },
+};
+
+function skillToolName(skillId: string, functionName: string) {
+  const readable = `skill_${skillId.replaceAll("-", "_")}_${functionName}`;
+  return readable.length <= 64 ? readable : `skill_${createHash("sha256").update(`${skillId}:${functionName}`).digest("hex").slice(0, 24)}`;
+}
+
+function skillExecutionTools(skills: Awaited<ReturnType<typeof getSkillRegistry>>) {
+  const targets = new Map<string, SkillToolTarget>();
+  const tools: SkillTool[] = [];
+  for (const skill of skills) {
+    for (const fn of skill.functions) {
+      const name = skillToolName(skill.id, fn.name);
+      targets.set(name, { skillId: skill.id, skillName: skill.name, functionName: fn.name });
+      tools.push({
+        type: "function",
+        function: {
+          name,
+          description: `${skill.id}.${fn.name}(${fn.signature}): ${fn.description} Call this exact tool name and use only the argument names in its schema.${fn.details ? ` ${fn.details.slice(0, 260)}` : ""}`.slice(0, 900),
+          parameters: fn.parameters,
+        },
+      });
+    }
+  }
+  return { tools, targets };
+}
+
+function skillDispatcherTool(skills: Awaited<ReturnType<typeof getSkillRegistry>>): SkillTool | null {
+  const executableSkills = skills.filter((skill) => skill.executable && skill.functions.length > 0);
+  if (!executableSkills.length) return null;
+  return {
+    type: "function",
+    function: {
+      name: "run_skill",
+      description: "Run any registered skill function in any chat mode. Use get_skills for the exact function name, required arguments, and parameter schema, then pass those arguments unchanged.",
+      parameters: {
+        type: "object",
+        properties: {
+          skill_id: { type: "string", enum: executableSkills.map((skill) => skill.id) },
+          function_name: { type: "string", description: "Exact documented function name from get_skills." },
+          arguments: { type: "object", additionalProperties: true, description: "The function's keyword arguments, matching its documented schema." },
+        },
+        required: ["skill_id", "function_name", "arguments"],
+        additionalProperties: false,
+      },
+    },
+  };
+}
+
+function resolveSkillToolTarget(name: string, targets: Map<string, SkillToolTarget>) {
+  const exact = targets.get(name);
+  if (exact) return exact;
+
+  const matches = [...targets.values()].filter((target) =>
+    name === `${target.skillId}.${target.functionName}`
+    || name === `${target.skillId.replaceAll("-", "_")}_${target.functionName}`
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function labelTool(toolName: string, args: Record<string, unknown>, skillTarget?: SkillToolTarget) {
+  if (skillTarget) {
+    const { skillId, functionName } = skillTarget;
+    if (skillId === "manage-files") {
+      if (functionName === "list_files") return `Listing ${String(args.location || "session")} files`;
+      if (functionName === "import_input_file") return "Keeping a file in this chat";
+      if (functionName === "remove_input_file") return "Cleaning up the original upload";
+      if (functionName === "export_file") return `Exporting ${String(args.filename || args.rel_path || "the finished file")}`;
+      if (functionName === "inspect_code_slice") return `Inspecting ${String(args.rel_path || "a file")}`;
+      if (functionName === "preview_workspace_html") return `Preparing a preview for ${String(args.rel_path || "the HTML file")}`;
+      if (functionName === "package_and_download") return `Packaging ${String(args.zip_name || "the workspace")}`;
+      if (functionName === "run_shell") return "Running a workspace command";
+      return `Using ${skillTarget.skillName} · ${functionName}`;
+    }
+    if (skillId === "web" && functionName === "search_images") return `Finding images · ${String(args.query || "matching the topic").slice(0, 90)}`;
+    if (skillId === "web" && functionName === "fetch_site") return "Reading the selected page";
+    if (skillId === "question" && functionName === "ask_user") return "Asking one quick question";
+    if (skillId === "visual-explainer") {
+      if (functionName === "show_interactive") return "Preparing an interactive card";
+      if (functionName === "show_chart") return "Plotting an interactive chart";
+      return "Building an interactive visual";
+    }
+    return `Using ${skillTarget.skillName} · ${functionName}`;
+  }
+  if (toolName === "web_search") return args.kind === "images" ? "Finding images that match" : "Pulling together current sources";
+  if (toolName === "run_skill") return `Using ${String(args.skill_id || "skill")} · ${String(args.function_name || "function")}`;
+  if (toolName === "get_skills") return args.skill_name ? `Opening the ${String(args.skill_name)} skill` : "Checking available skills";
+  if (toolName === "search_past_conversations") return "Looking through this mode's conversations";
+  if (toolName === "search_long_term_memory") return "Checking this mode's saved context";
+  if (toolName === "save_long_term_memory") return "Saving a useful detail for this mode";
+  if (toolName === "search_other_mode_context") return "Checking the relevant earlier context";
+  return "Working through the next step";
+}
+
+function toChatSearch(search: SearchResponse, kind: SearchKind = search.kind): ChatSearchResults {
+  return {
+    query: kind === "images" ? search.imageQuery ?? search.query : search.query,
+    kind,
+    provider: kind === "images" ? search.imageProvider ?? search.provider : search.provider,
+    answer: search.answer,
+    ...(kind === "images"
+      ? {
+          ...(search.imageSearchId ?? search.searchId ? { searchId: search.imageSearchId ?? search.searchId } : {}),
+          ...(typeof (search.imageHasMore ?? search.hasMore) === "boolean" ? { hasMore: search.imageHasMore ?? search.hasMore } : {}),
+          ...(typeof search.page === "number" ? { page: search.page } : {}),
+          ...(search.imageSavedIds ?? search.savedIds ? { savedIds: search.imageSavedIds ?? search.savedIds } : {}),
+          ...(search.imageProviderStats ?? search.providerStats ? { providerStats: search.imageProviderStats ?? search.providerStats } : {}),
+          ...(search.imageSpec ?? search.spec ? { spec: search.imageSpec ?? search.spec } : {}),
+        }
+      : {}),
+    results: kind === "images" ? search.imageResults ?? search.results : search.results,
+  };
+}
+
+function safeJson(value: string) {
+  try {
+    return JSON.parse(value) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function fitHistoryToBudget(history: ReturnType<typeof getConversationHistory>, maxChars = 12000) {
+  const selected: typeof history = [];
+  let used = 0;
+  for (const message of [...history].reverse().slice(0, 16)) {
+    const remaining = maxChars - used;
+    if (remaining <= 0) break;
+    const content = message.content.length > remaining
+      ? message.content.slice(-remaining)
+      : message.content;
+    selected.push({ ...message, content });
+    used += content.length;
+  }
+  return selected.reverse();
+}
+
+function explicitlyRequestsOtherMode(query: string) {
+  const text = query.toLocaleLowerCase();
+  const modeNames = "(?:rp|coding|agentic|live|chess)";
+  return new RegExp(`\\b(?:another|other|different|previous|past|old|earlier)\\s+(?:chat|conversation|workspace|mode)\\b`).test(text)
+    || new RegExp(`\\b(?:in|from|during|inside)\\s+(?:my\\s+)?${modeNames}(?:\\s+(?:mode|chat|conversation))?\\b`).test(text)
+    || new RegExp(`\\b(?:search|look|check|find|recall|remember|pull up)\\b.{0,100}\\b(?:other|another|different|previous|past|earlier|${modeNames})\\b`).test(text)
+    || /\b(?:across|between)\s+(?:my\s+)?(?:modes|chats|conversations)\b/.test(text);
+}
+
+function requestsHtmlFile(query: string) {
+  const text = query.trim().toLocaleLowerCase();
+  const asksForCreation = /\b(?:create|make|build|generate|write|save|export)\b/.test(text)
+    || /\b(?:give|send|provide)\s+me\s+(?:a|an|the)\s+(?:html\s+)?file\b/.test(text)
+    || /\b(?:give|send|provide)\s+me\s+(?:a|an|the)\s+(?:(?:html|web)\s+|responsive\s+)?(?:login|landing|web)\s+page\b/.test(text)
+    || /\b(?:give|send|provide)\s+me\s+(?:a|an|the)\s+(?:html|web)\s+(?:page|file|document)\b/.test(text);
+  const namesPage = /\b(?:html|\.html|web\s?page|webpage|website|login\s+page|landing\s+page|page\s+file)\b/.test(text);
+  const asksHowTo = /\b(?:how\s+(?:do|can|should)\s+i|what\s+is|explain\s+how|teach\s+me\s+how)\b/.test(text);
+  return asksForCreation && namesPage && !asksHowTo;
+}
+
+function requestsHtmlFileForTurn(query: string, precedingUserRequests: string[]) {
+  if (requestsHtmlFile(query)) return true;
+  const followsHtmlPageRequest = precedingUserRequests.slice(-4).some(requestsHtmlFile);
+  const refersToDeliverable = /\b(?:file|download|export|attachment)\b/.test(query)
+    || /\b(?:give|send|provide)\s+(?:me\s+)?(?:it|that)\b/.test(query);
+  return followsHtmlPageRequest && refersToDeliverable;
+}
+
+function explicitlyRequestsHtmlPreview(query: string) {
+  const text = query.trim().toLocaleLowerCase();
+  return /\b(?:preview|render)\b.{0,60}\b(?:html|page|webpage|website|in chat|here|card)\b/.test(text)
+    || /\b(?:show|display)\b.{0,50}\b(?:html|webpage|web page|in chat|as a card|interactive preview)\b/.test(text);
+}
+
+function automaticImageSearchSubject(query: string) {
+  const text = query.trim();
+  if (!text || /\b(?:file|script|component|code|route|api|stack trace|bug|debug|error|log)\b/i.test(text)) return "";
+
+  const cleanSubject = (raw: string) => raw
+    .split(/\b(?:she|he|they|it|is|are|was|were|seems?|looks?|has|had|who|that|and|but)\b/i)[0]
+    .replace(/^(?:i|we)\s+(?:(?:really|just)\s+)?(?:love|adore|like|think|feel|am a fan of|am obsessed with)\s+/i, "")
+    .replace(/^(?:the|this|that|these|those|my|your)\s+/i, "")
+    .replace(/^[\s,.'’"-]+|[\s,.'’"!?-]+$/g, "")
+    .trim()
+    .split(/\s+/)
+    .slice(-4)
+    .join(" ");
+  const isUsefulSubject = (subject: string) => Boolean(subject)
+    && !/^(?:you|me|him|her|them|us|someone|something|anything|everything|idea|answer|example|work|chat|message)$/i.test(subject);
+
+  const affection = text.match(/\b(?:i|we)\s+(?:(?:really|just)\s+)?(?:love|adore|like|am a fan of|am obsessed with)\s+([^.!?\n]{1,100})/i);
+  if (affection) {
+    const subject = cleanSubject(affection[1]);
+    if (isUsefulSubject(subject)) return subject;
+  }
+
+  const favorite = /\b(?:is|was)\s+(?:my\s+)?(?:favorite|favourite|fav|fave)\b/i.exec(text);
+  if (favorite) {
+    const subject = cleanSubject(text.slice(0, favorite.index));
+    if (isUsefulSubject(subject)) return subject;
+  }
+
+  const appearance = /\b(?:looks?|seems?|is)\s+(?:(?:a|so|really|very|quite)\s+)*(?:good|great|beautiful|cute|gorgeous|handsome|hot|hottie|adorable|lovely|pretty|stunning|attractive)\b/i.exec(text);
+  if (appearance) {
+    const subject = cleanSubject(text.slice(0, appearance.index));
+    if (isUsefulSubject(subject)) return subject;
+  }
+  return "";
+}
+
+function hasRawVisualMarkup(text: string): boolean {
+  return /<(?:!doctype\b|html\b|head\b|body\b|svg\b|style\b|div\s+style=)/i.test(text);
+}
+
+function cleanVisualReply(raw: string) {
+  let text = raw
+    .replace(/```(?:html?|jsx|svg)\b[^\n]*\n[\s\S]*?(?:```|$)/gi, "")
+    .replace(/```xml\b[^\n]*\n\s*(?:<\?xml[\s\S]*?)?<(?:svg|html|div)\b[\s\S]*?(?:```|$)/gi, "")
+    .trim();
+  const markupIndex = text.search(/<(?:!doctype|\/?(?:html|head|body|main|div|section|article|svg|style|script))\b/i);
+  const treeIndex = text.search(/(?:^|\n)\s*\{\s*"type"\s*:/);
+  const sourceIndex = [markupIndex, treeIndex].filter((index) => index >= 0).sort((a, b) => a - b)[0];
+  if (sourceIndex !== undefined) text = text.slice(0, sourceIndex).trim();
+  return text;
+}
+
+function stripInlineImageMarkup(raw: string, hasGallery: boolean): string {
+  let text = raw
+    // Remove linked <img> tags (e.g. <a href="..."><img src="..."/></a>)
+    .replace(/<a\b[^>]*>\s*<img\b[^>]*\/?>\s*<\/a>/gi, "")
+    // Remove standalone <img> tags
+    .replace(/<img\b[^>]*\/?>/gi, "")
+    // Unwrap bare <a href="url">label</a> into plain label or markdown link
+    .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, url: string, label: string) => {
+      const cleanLabel = label.replace(/<[^>]+>/g, "").trim();
+      if (!cleanLabel || /^https?:\/\//i.test(cleanLabel)) return url;
+      return `[${cleanLabel}](${url})`;
+    });
+
+  if (hasGallery) {
+    // Strip Markdown image embeds when Hina Vision already renders the gallery
+    text = text.replace(/!\[[^\]]*\]\([^)]+\)/g, "");
+    // Drop Markdown tables whose preview column only held stripped images/links
+    const lines = text.split("\n");
+    const hasEmptyPreviewTable = lines.some((line) => /^\|\s*\d+\s*\|\s*\|\s*/.test(line));
+    if (hasEmptyPreviewTable) {
+      text = lines
+        .filter((line) => !/^\|.*\|\s*$/.test(line.trim()))
+        .join("\n");
+    }
+  }
+
+  return text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function removeInternalReasoning(raw: string) {
+  const marker = /(?:^|\n)\s*(?:here(?:'s| is)\s+(?:a|my)\s+(?:thinking|thought)\s+process|(?:internal\s+)?analysis\s*:|chain[- ]of[- ]thought\s*:|\[output\]\s*)/i;
+  const match = marker.exec(raw);
+  return (match ? raw.slice(0, match.index) : raw).replace(/^\s*proceed\.?\s*/i, "").trim();
+}
+
+function containsLeakedPlanning(raw: string) {
+  const markers = [
+    /according to (?:the )?system/i,
+    /the system (?:says|instructs|rule)/i,
+    /the tool (?:returned|result)/i,
+    /the user is asking/i,
+    /current mode is/i,
+    /i should (?:probably|just|maybe)/i,
+    /maybe mention/i,
+    /\[output\]/i,
+    /\b(?:chain[- ]of[- ]thought|scratchpad|internal analysis)\b/i,
+  ];
+  return markers.filter((marker) => marker.test(raw)).length >= 2 || /\[output\]/i.test(raw);
+}
+
+async function callModel(baseUrl: string, apiKey: string, payload: Record<string, unknown>) {
+  const normalizedUrl = baseUrl.replace(/\/$/, "");
+  const endpoint = /\/chat\/completions$/i.test(normalizedUrl)
+    ? normalizedUrl
+    : `${normalizedUrl}/chat/completions`;
+  const send = async (requestPayload: Record<string, unknown>) => {
+    try {
+      return await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(requestPayload),
+        signal: AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw new Error("The model provider did not respond within 48 seconds.");
+      }
+      throw error;
+    }
+  };
+
+  let requestPayload = { ...payload };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await send(requestPayload);
+    if (response.ok) return (await response.json()) as ChatCompletionResponse;
+
+    const errorBody = await response.text();
+    let providerError: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(errorBody) as { error?: Record<string, unknown> };
+      providerError = parsed?.error ?? {};
+    } catch {
+      // Keep the original provider response for the error below.
+    }
+    const message = typeof providerError.message === "string" ? providerError.message : "";
+    const unsupportedMaxTokens = response.status === 400
+      && Object.hasOwn(requestPayload, "max_tokens")
+      && (providerError.param === "max_tokens" || providerError.code === "unsupported_parameter")
+      && /max_completion_tokens/i.test(message);
+    const unsupportedReasoningEffort = response.status === 400
+      && providerError.param === "reasoning_effort"
+      && /function tools with reasoning_effort/i.test(message)
+      && /set reasoning_effort to ['"]none['"]/i.test(message)
+      && requestPayload.reasoning_effort !== "none";
+
+    if (unsupportedMaxTokens) {
+      const { max_tokens: maxTokensValue, ...compatiblePayload } = requestPayload;
+      requestPayload = { ...compatiblePayload, max_completion_tokens: maxTokensValue };
+      continue;
+    }
+    if (unsupportedReasoningEffort) {
+      requestPayload = { ...requestPayload, reasoning_effort: "none" };
+      continue;
+    }
+    throw new Error(`API Error ${response.status}: ${errorBody}`);
+  }
+
+  throw new Error("The model provider rejected multiple request settings; no compatible request could be made.");
+}
+
+function imagesCountLabel(count: number) {
+  return `${count} ${count === 1 ? "related image" : "related images"}`;
+}
+
+async function runModelTool(
+  userId: number,
+  sessionId: string,
+  mode: "rp" | "coding" | "agentic" | "live" | "chess",
+  toolCall: ToolCall,
+  userRequest: string,
+  onEvent?: (event: ChatStreamEvent) => void,
+  playerStoragePath = "",
+  uploadedFiles: UploadedInputFile[] = [],
+  skillTarget?: SkillToolTarget,
+  visionContext?: {
+    history: Array<{ role: "user" | "assistant"; content: string }>;
+    previousSession?: VisionSearchSession;
+    onSearchId?: (searchId: string) => void;
+  },
+  sandboxSettings: { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean } = {},
+): Promise<string> {
+  const args = safeJson(toolCall.function.arguments);
+  if (toolCall.function.name === "web_search") {
+    const proposedQuery = typeof args.query === "string" ? args.query.trim().slice(0, 500) : "";
+    const kind: SearchKind = args.kind === "images" ? "images" : "web";
+    const previousVision = visionContext?.previousSession ?? getLatestVisionSearchSession(userId, sessionId);
+    const understood = kind === "images"
+      ? understandImageRequest(userRequest, previousVision, visionContext?.history)
+      : undefined;
+    const resolvedQuery = kind === "images"
+      ? (understood?.subject ? userRequest : groundImageQuery(userRequest, proposedQuery))
+      : proposedQuery;
+    const directImageRequest = /\b(?:show|find|search\s+for|get|send|give\s+me|pull\s+up|open|more)\b.{0,80}\b(?:images?|photos?|pictures?|pics?|ones?|portrait|candid|photoshoot|professional)\b|\b(?:images?|photos?|pictures?|pics?)\b.{0,80}\b(?:of|for|show|find|search)\b/i.test(userRequest);
+    const hasSubject = Boolean(understood?.subject || imageSearchAnchor(resolvedQuery));
+    if (kind === "images" && (!hasSubject || (!imageSearchAnchor(userRequest) && !directImageRequest && !isImageFollowup(userRequest)))) {
+      onEvent?.({ type: "tool_result", id: toolCall.id, tool: "web_search", label: "Skipped image search without a clear subject", status: "complete" });
+      return JSON.stringify({ error: "Only search images when the current user message names a concrete visual subject, asks for images, or refines/continues an active image search." });
+    }
+    const requestedCount = requestedImageCount(userRequest) ?? (typeof args.image_count === "number" && Number.isInteger(args.image_count) ? Math.min(90, Math.max(1, args.image_count)) : requestedImageCount(resolvedQuery));
+    const query = resolvedQuery || proposedQuery;
+    if (!query) {
+      onEvent?.({ type: "tool_result", id: toolCall.id, tool: "web_search", label: "Search query was empty", status: "error" });
+      return JSON.stringify({ error: "A search query is required." });
+    }
+    try {
+      const imageId = `${toolCall.id}-images`;
+      const relatedImageQuery = kind === "web" ? groundImageQuery(userRequest, query) : query;
+      const visionOpts = {
+        conversationId: sessionId,
+        previous: previousVision,
+        history: visionContext?.history,
+      };
+      const results = kind === "web"
+        ? await searchWebWithImages(userId, query, {
+          onWebResults: (webResults) => onEvent?.({ type: "tool_result", id: toolCall.id, tool: "web_search", label: `Found ${webResults.results.length} web results`, status: "complete", search: toChatSearch(webResults, "web") }),
+          onImageSearch: () => onEvent?.({ type: "tool_start", id: imageId, tool: "web_image_search", label: requestedCount ? `Finding up to ${requestedCount} images` : "Finding a handful of related images" }),
+        }, requestedCount, relatedImageQuery, visionOpts)
+        : await searchForUser(userId, query, kind, requestedCount ?? 12, visionOpts);
+      if (kind === "images") {
+        if (results.searchId) visionContext?.onSearchId?.(results.searchId);
+        onEvent?.({ type: "tool_result", id: toolCall.id, tool: "web_search", label: `Found ${results.results.length} images`, status: "complete", search: toChatSearch(results, "images") });
+      }
+      if (kind === "web") {
+        if (results.imageSearchId) visionContext?.onSearchId?.(results.imageSearchId);
+        const imageResults = results.imageResults ?? [];
+        onEvent?.({ type: "tool_result", id: imageId, tool: "web_image_search", label: imageResults.length ? `Found ${imagesCountLabel(imageResults.length)}` : "No related images matched the subject", status: imageResults.length ? "complete" : results.imageError ? "error" : "complete", search: toChatSearch(results, "images") });
+      }
+      return JSON.stringify({
+        ...results,
+        answer: results.answer?.slice(0, 1000),
+        results: results.results.slice(0, kind === "images" ? 12 : 6).map((item, index) => ({
+          index: index + 1,
+          id: item.id,
+          title: item.title.slice(0, 300),
+          url: item.url,
+          imageUrl: item.imageUrl,
+          source: item.source,
+          width: item.width,
+          height: item.height,
+          score: item.score,
+          content: item.content.slice(0, 600),
+        })),
+        imageResults: results.imageResults?.slice(0, 5),
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, 120) : "Unknown search error";
+      onEvent?.({ type: "tool_result", id: toolCall.id, tool: "web_search", label: `Search failed · ${reason}`, status: "error" });
+      return JSON.stringify({ error: error instanceof Error ? error.message : "Search failed." });
+    }
+  }
+  if (toolCall.function.name === "search_past_conversations") {
+    const query = typeof args.query === "string" ? args.query.slice(0, 500) : "";
+    return JSON.stringify(searchPastConversationMessages(userId, query, sessionId, mode));
+  }
+  if (toolCall.function.name === "search_long_term_memory") {
+    const query = typeof args.query === "string" ? args.query.slice(0, 500) : "";
+    return JSON.stringify(searchLongTermMemories(userId, query, mode));
+  }
+  if (toolCall.function.name === "save_long_term_memory") {
+    const entity = typeof args.entity === "string" ? args.entity.trim().slice(0, 120) : "";
+    const attribute = typeof args.attribute === "string" ? args.attribute.trim().slice(0, 120) : "";
+    const value = typeof args.value === "string" ? args.value.trim().slice(0, 500) : "";
+    const content = typeof args.content === "string" ? args.content.trim().slice(0, 1200) : "";
+    const categories = ["profile", "preference", "goal", "project", "roleplay", "general"];
+    const category = typeof args.category === "string" && categories.includes(args.category) ? args.category : "general";
+    const rawImportance = Number(args.importance);
+    const importance = Number.isFinite(rawImportance) ? Math.max(1, Math.min(5, Math.round(rawImportance))) : 3;
+    if (!entity || !attribute || !value || !content) return JSON.stringify({ ok: false, error: "A complete entity, attribute, value, and content are required." });
+    if (mode !== "rp" && category === "roleplay") return JSON.stringify({ ok: false, error: "Roleplay memories can only be saved in RP mode." });
+    return JSON.stringify({ ok: true, memory: saveLongTermMemory(userId, mode, { entity, attribute, value, content, category, importance }) });
+  }
+  if (toolCall.function.name === "get_skills") {
+    const skillId = typeof args.skill_name === "string" ? args.skill_name.trim().slice(0, 80) : "";
+    if (!skillId) return JSON.stringify(await getModeSkills(mode));
+    const skill = await loadModeSkill(mode, skillId);
+    return JSON.stringify(skill ? { id: skill.id, name: skill.name, instructions: skill.instructions } : { error: "That skill is not available in this mode. Call get_skills without skill_name to see its available skills." });
+  }
+  if (toolCall.function.name === "search_other_mode_context") {
+    const query = typeof args.query === "string" ? args.query.slice(0, 500) : "";
+    return JSON.stringify(searchOtherModeContext(userId, query, mode));
+  }
+  if (skillTarget) {
+    if (skillTarget.skillId === "web" && skillTarget.functionName === "search_images") {
+      const query = typeof args.query === "string" ? args.query.trim().slice(0, 256) : "";
+      const requested = Number.isInteger(args.max_results) ? Number(args.max_results) : Number.isInteger(args.image_count) ? Number(args.image_count) : requestedImageCount(userRequest);
+      const count = Math.max(1, Math.min(90, requested ?? 12));
+      try {
+        const previousVision = visionContext?.previousSession ?? getLatestVisionSearchSession(userId, sessionId);
+        const results = await searchForUser(userId, query || userRequest, "images", count, {
+          conversationId: sessionId,
+          previous: previousVision,
+          history: visionContext?.history,
+        });
+        if (results.searchId) visionContext?.onSearchId?.(results.searchId);
+        onEvent?.({ type: "tool_result", id: toolCall.id, tool: "run_skill", label: results.results.length ? `Found ${results.results.length} matching images` : "No matching images found", status: "complete", search: toChatSearch(results, "images") });
+        return JSON.stringify({ ok: true, ...results });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "Image search failed.";
+        onEvent?.({ type: "tool_result", id: toolCall.id, tool: "run_skill", label: `Image search failed · ${reason.slice(0, 120)}`, status: "error" });
+        return JSON.stringify({ ok: false, error: reason });
+      }
+    }
+    let approvedSettings = sandboxSettings;
+    if (skillTarget.skillId === "youtube-learn") {
+      if (sandboxSettings.sandboxNetworkPolicy === "off") return JSON.stringify({ ok: false, error: "Network access is off in Settings, so YouTube search and transcript retrieval are disabled." });
+      if (sandboxSettings.sandboxNetworkPolicy === "ask" && sandboxSettings.permissionMode !== "allow") {
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "youtube-transcripts", action: "Search YouTube and fetch video captions", commandOrPath: String(args.topic ?? args.url_or_video_id ?? "YouTube transcript request"), risk: "medium", onEvent });
+        if (!allowed) return JSON.stringify({ ok: false, error: "YouTube access was denied or the approval expired." });
+      }
+    }
+    if (skillTarget.skillId === "manage-files") {
+      const isShell = skillTarget.functionName === "run_shell";
+      const command = isShell && typeof args.command === "string" ? args.command : "";
+      const destructiveShell = isShell && /\b(?:rm\s+-rf|git\s+reset\s+--hard|mkfs|dd\s+if=|shred\s+)/i.test(command);
+      const networkCommand = isShell && /\b(?:curl|wget|git\s+clone|uv\s+pip|pip\s+install|npm\s+install|pnpm\s+install)\b/i.test(command);
+      const hostCommand = isShell && /\/host(?:\/|\b)/.test(command);
+      const destructiveReset = skillTarget.functionName === "reset_workspace" && args.preserve_exports === false;
+      if (networkCommand && sandboxSettings.sandboxNetworkPolicy === "ask" && sandboxSettings.permissionMode === "allow") {
+        approvedSettings = { ...sandboxSettings, sandboxNetworkPolicy: "allow" };
+      } else if (networkCommand && sandboxSettings.sandboxNetworkPolicy === "ask") {
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "network", action: "Run a command with network access", commandOrPath: command, risk: "medium", onEvent });
+        if (!allowed) return JSON.stringify({ ok: false, error: "Network access was denied or the approval expired." });
+        approvedSettings = { ...sandboxSettings, sandboxNetworkPolicy: "allow" };
+      }
+      if (hostCommand && sandboxSettings.hostReadonlyPaths?.length && sandboxSettings.permissionMode !== "allow") {
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "readonly-host", action: "Read configured host folders (read-only)", commandOrPath: sandboxSettings.hostReadonlyPaths.join("\n"), risk: "high", onEvent });
+        if (!allowed) return JSON.stringify({ ok: false, error: "Host folder access was denied or the approval expired." });
+        approvedSettings = { ...approvedSettings, allowHostReadonlyPaths: true };
+      }
+      if ((destructiveShell || destructiveReset) && sandboxSettings.permissionMode !== "allow") {
+        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "destructive-workspace", action: "Run a destructive workspace action", commandOrPath: destructiveShell ? command : "Reset this workspace and remove its exports", risk: "high", onEvent });
+        if (!allowed) return JSON.stringify({ ok: false, error: "The destructive workspace action was denied or approval expired." });
+        approvedSettings = { ...approvedSettings, allowDestructiveReset: true };
+      } else if (destructiveReset && sandboxSettings.permissionMode === "allow") {
+        approvedSettings = { ...approvedSettings, allowDestructiveReset: true };
+      }
+    }
+    return runSkillFunction(mode, skillTarget.skillId, skillTarget.functionName, args, onEvent, playerStoragePath, userId, uploadedFiles, sessionId, approvedSettings);
+  }
+  if (toolCall.function.name === "run_skill") {
+    const skillId = typeof args.skill_id === "string" ? args.skill_id.trim() : "";
+    const functionName = typeof args.function_name === "string" ? args.function_name.trim() : "";
+    return runSkillFunction(mode, skillId, functionName, args.arguments, onEvent, playerStoragePath, userId, uploadedFiles, sessionId, sandboxSettings);
+  }
+  return JSON.stringify({ ok: false, error: "Unknown memory tool." });
+}
+
+export async function generateAIResponse(input: {
+  query: string;
+  conversationId: string;
+  title: string;
+  mode: string;
+  regenerate?: boolean;
+  allowCrossModeContext?: boolean;
+  silentPrompt?: boolean;
+  modelContext?: string;
+  uploadedFiles?: UploadedInputFile[];
+  onEvent?: (event: ChatStreamEvent) => void;
+}): Promise<string> {
+  const User = await getSessionUser();
+  if (!User) throw new Error("Unauthorized");
+  const userId = Number(User.id);
+  const setting = await getSettings(userId);
+  const baseUrl = setting.completionUrl ?? "https://api.openai.com/v1/chat/completions";
+  const apiKey = setting.apiKey ?? "";
+  const model = setting.model ?? "gpt-4o-mini";
+  const temperature = setting.temperature ?? 0.7;
+  const maxTokens = setting.maxTokens ?? 2048;
+  const systemPrompt = setting.systemPrompt ?? "";
+  if (!apiKey.trim()) throw new Error("Add your API key in Settings before chatting.");
+
+  const modes = ["rp", "coding", "agentic", "live", "chess"] as const;
+  if (!modes.includes(input.mode as (typeof modes)[number])) throw new Error("Choose a valid chat mode.");
+  const mode = input.mode as (typeof modes)[number];
+  const personaPath = path.join(process.cwd(), "lib", "ai", "workplace", "persona.md");
+  const modePersonaPath = path.join(process.cwd(), "lib", "ai", "workplace", "modes", `${mode}.md`);
+  const [persona, modePersona] = await Promise.all([fs.readFile(personaPath, "utf-8"), fs.readFile(modePersonaPath, "utf-8")]);
+  const availableSkills = await getModeSkills(mode);
+  const executableSkills = availableSkills.filter((skill) => skill.executable && skill.functions.length > 0);
+  const { tools: skillTools, targets: skillToolTargets } = skillExecutionTools(executableSkills);
+  const skillDispatcher = skillDispatcherTool(executableSkills);
+  const conversationId = input.conversationId;
+  const title = input.title.slice(0, 160) || "New conversation";
+  const uploadedFileArtifacts: SkillGuiArtifact[] = (input.uploadedFiles ?? []).map((file) => ({
+    kind: "file",
+    fileId: file.id,
+    url: file.url,
+    label: file.filename,
+    filename: file.filename,
+    mimeType: file.mimeType,
+    size: file.size,
+    description: `${file.size} bytes`,
+  }));
+
+  if (input.regenerate) {
+    removeRepliesAfterLatestUser(userId, conversationId);
+  } else if (!input.silentPrompt) {
+    appendConversationMessage({ userId, sessionId: conversationId, role: "user", content: input.query, title, mode: input.mode, artifacts: uploadedFileArtifacts });
+  }
+
+  const storedHistory = getConversationHistory(userId, conversationId, mode, 16);
+  const history = fitHistoryToBudget(storedHistory);
+  if (!input.silentPrompt && (!history.length || history[history.length - 1].role !== "user")) {
+    appendConversationMessage({ userId, sessionId: conversationId, role: "user", content: input.query, title, mode: input.mode, artifacts: uploadedFileArtifacts });
+  }
+  const promptHistory = input.silentPrompt ? [...history, { role: "user" as const, content: input.query }] : history;
+
+  const sessionFileMap = new Map<string, UploadedInputFile>();
+  for (const message of getConversationMessages(userId, conversationId)) {
+    if (message.role !== "user") continue;
+    for (const artifact of message.artifacts ?? []) {
+      if (artifact.kind !== "file" || !artifact.fileId || !isUploadedFileId(artifact.fileId)) continue;
+      const filename = path.basename(artifact.filename || artifact.label || "upload");
+      const id = artifact.fileId;
+      sessionFileMap.set(id, {
+        id,
+        filename,
+        size: artifact.size ?? 0,
+        mimeType: artifact.mimeType || "application/octet-stream",
+        storagePath: path.join(inputDirectory(userId), `${id}--${filename}`),
+        url: artifact.url || `/api/files?id=${encodeURIComponent(id)}`,
+      });
+    }
+  }
+  for (const file of input.uploadedFiles ?? []) sessionFileMap.set(file.id, file);
+  const sessionFileReferences = [...sessionFileMap.values()].slice(-50);
+  const hasNewUploads = Boolean(input.uploadedFiles?.length);
+  const queryLower = input.query.toLocaleLowerCase();
+  const precedingUserRequests = promptHistory.slice(0, -1)
+    .filter((message) => message.role === "user")
+    .map((message) => message.content);
+  const htmlFileRequest = requestsHtmlFileForTurn(input.query, precedingUserRequests);
+  const fileIntent = /\b(file|files|attachment|upload|document|spreadsheet|sheet|script|zip|csv|pdf|edit|change|update|open|read|inspect|export|download|delete|remove|list|folder|output|input)\b/i.test(input.query)
+    || htmlFileRequest
+    || /\b[\w.-]+\.html?\b/i.test(input.query)
+    || sessionFileReferences.some((file) => queryLower.includes(file.filename.toLocaleLowerCase()));
+  const decisionPlan = await decideTurnCapabilities({
+    query: input.query,
+    mode: input.mode,
+    hasUploads: hasNewUploads,
+    hasConversationFiles: sessionFileReferences.length > 0,
+    recentHistory: promptHistory.slice(-6),
+    config: {
+      decisionApiUrl: setting.decisionApiUrl,
+      decisionApiKey: setting.decisionApiKey,
+      decisionModel: setting.decisionModel,
+      fallbackUrl: baseUrl,
+      fallbackModel: model,
+      fallbackApiKey: apiKey,
+    },
+  });
+  const visualIntent = decisionPlan.visualMode === "none" || decisionPlan.visualMode === "auto" ? null : decisionPlan.visualMode;
+  const unlockAllVisuals = decisionPlan.source === "auto" || decisionPlan.visualMode === "auto";
+  const crossModeContextAllowed = input.allowCrossModeContext || explicitlyRequestsOtherMode(input.query);
+  const visualToolNames = {
+    chart: skillToolName("visual-explainer", "show_chart"),
+    html: skillToolName("visual-explainer", "show_html"),
+    interactive: skillToolName("visual-explainer", "show_interactive"),
+  };
+  const learnToolName = skillToolName("youtube-learn", "search_and_learn");
+  const visualToolName = visualIntent ? visualToolNames[visualIntent] : "";
+  // Keep the file skill available for short follow-ups such as "make it blue"
+  // even when the user does not repeat the filename or say "file".
+  const hasConversationFiles = sessionFileReferences.length > 0;
+  const manageFilesSkill = hasNewUploads || fileIntent || hasConversationFiles || decisionPlan.needsShell || decisionPlan.needsFiles || decisionPlan.source === "auto" ? await loadModeSkill(mode, "manage-files") : null;
+  const canRunManageFiles = Boolean(manageFilesSkill?.executable && manageFilesSkill.functions.length);
+  const visualExplainerSkill = await loadModeSkill(mode, "visual-explainer");
+  const automaticImageSubject = input.mode === "live" || fileIntent
+    ? ""
+    : automaticImageSearchSubject(input.query);
+
+  const memories = searchLongTermMemories(userId, input.query, mode, 4)
+    .map((memory) => `- ${memory.content.slice(0, 500)} [${memory.entity}.${memory.attribute}]`)
+    .join("\n");
+  const pastChats = searchPastConversationMessages(userId, input.query, conversationId, mode, 3)
+    .map((message) => `- [${message.title}; ${message.role}] ${message.content.slice(0, 350)}`)
+    .join("\n");
+  let webSearchContext = "";
+  let automaticImageGalleryShown = false;
+  let imageSearchOutcome: "none" | "found" | "empty" | "failed" = "none";
+  let imageSearchSubject = "";
+  let visionActionContext = "";
+  const emittedSearchIds: string[] = [];
+  const previousVisionSession = getLatestVisionSearchSession(userId, conversationId);
+  const understoodVision = !fileIntent && input.mode !== "live"
+    ? understandImageRequest(input.query, previousVisionSession, promptHistory)
+    : undefined;
+
+  const isExplicitVisionCommand = Boolean(
+    previousVisionSession &&
+    understoodVision &&
+    (
+      understoodVision.action === "open_result" ||
+      understoodVision.action === "save_result" ||
+      understoodVision.action === "reject_result" ||
+      understoodVision.action === "paginate" ||
+      understoodVision.action === "refine" ||
+      (understoodVision.resolvedFromHistory && /\b(?:show|find|get|pull up|give me|display|images?|photos?|pictures?|pics?|portrait|candid|photoshoot|professional)\b/i.test(input.query))
+    )
+  );
+
+  if (isExplicitVisionCommand && understoodVision) {
+    imageSearchSubject = understoodVision.subject || previousVisionSession?.spec.subject || "";
+    const visionId = "conversational-vision-action";
+    if (understoodVision.action === "open_result" || understoodVision.action === "save_result" || understoodVision.action === "reject_result") {
+      try {
+        const gallery = await searchVisionGallery({
+          userId,
+          request: input.query,
+          conversationId,
+          settings: {
+            searchProvider: setting.searchProvider,
+            searchApiUrl: setting.searchApiUrl,
+            searchApiKey: setting.searchApiKey?.trim() || setting.apiKey?.trim() || "",
+          },
+          options: {
+            conversationId,
+            previous: previousVisionSession,
+            history: promptHistory,
+          },
+        });
+        if (gallery.targetResult && typeof gallery.targetIndex === "number") {
+          const uiAction = understoodVision.action === "open_result" ? "open" : understoodVision.action === "save_result" ? "save" : "reject";
+          input.onEvent?.({
+            type: "vision_action",
+            action: uiAction,
+            searchId: gallery.session.id,
+            resultId: gallery.targetResult.id,
+            index: gallery.targetIndex,
+            title: gallery.targetResult.title,
+          });
+          automaticImageGalleryShown = true;
+          imageSearchOutcome = "found";
+          visionActionContext = `Hina Vision completed the user's gallery action (${uiAction}) on result #${gallery.targetIndex + 1}: "${gallery.targetResult.title}" (${gallery.targetResult.source ?? gallery.targetResult.url}). Confirm this briefly without running another image search.`;
+        }
+      } catch {
+        // Fall through to model if action resolution failed
+      }
+    } else {
+      imageSearchOutcome = "failed";
+      input.onEvent?.({
+        type: "tool_start",
+        id: visionId,
+        tool: "web_image_search",
+        label: understoodVision.action === "paginate"
+          ? `Loading more images of ${imageSearchSubject}`
+          : `Finding ${understoodVision.category !== "general" ? `${understoodVision.category} ` : ""}images of ${imageSearchSubject}`,
+      });
+      try {
+        const gallery = await searchVisionGallery({
+          userId,
+          request: input.query,
+          conversationId,
+          settings: {
+            searchProvider: setting.searchProvider,
+            searchApiUrl: setting.searchApiUrl,
+            searchApiKey: setting.searchApiKey?.trim() || setting.apiKey?.trim() || "",
+          },
+          options: {
+            conversationId,
+            previous: previousVisionSession,
+            history: promptHistory,
+          },
+        });
+        emittedSearchIds.push(gallery.session.id);
+        automaticImageGalleryShown = gallery.pageResults.length > 0;
+        imageSearchOutcome = automaticImageGalleryShown ? "found" : "empty";
+        const chatSearch = visionResultsForChat({ ...gallery.session, results: gallery.pageResults }, new Set(gallery.savedIds));
+        input.onEvent?.({
+          type: "tool_result",
+          id: visionId,
+          tool: "web_image_search",
+          label: gallery.pageResults.length ? `Found ${gallery.pageResults.length} images of ${imageSearchSubject}` : `No additional matching images found for ${imageSearchSubject}`,
+          status: "complete",
+          search: chatSearch,
+        });
+        if (gallery.pageResults.length) {
+          visionActionContext = `Hina Vision attached an updated gallery (${gallery.pageResults.length} images for "${gallery.session.query}", searchId=${gallery.session.id}). Do not call web_search for duplicate images. Write only 1-2 short conversational sentences introducing the gallery. Never output raw HTML tags (<img>, <a>, <table>), Markdown image embeds ([...]), thumbnail URLs, or preview tables.`;
+        }
+      } catch (error) {
+        input.onEvent?.({
+          type: "tool_result",
+          id: visionId,
+          tool: "web_image_search",
+          label: `Image search failed · ${error instanceof Error ? error.message.slice(0, 120) : "search unavailable"}`,
+          status: "error",
+        });
+      }
+    }
+  }
+
+  if (!automaticImageGalleryShown && automaticImageSubject) {
+    imageSearchSubject = automaticImageSubject;
+    imageSearchOutcome = "failed";
+    const imageSearchId = "automatic-subject-image-search";
+    input.onEvent?.({ type: "tool_start", id: imageSearchId, tool: "web_image_search", label: `Finding images of ${automaticImageSubject}` });
+    try {
+      const imageSearch = await searchForUser(userId, automaticImageSubject, "images", 6, {
+        conversationId,
+        previous: previousVisionSession,
+        history: promptHistory,
+      });
+      if (imageSearch.searchId) emittedSearchIds.push(imageSearch.searchId);
+      automaticImageGalleryShown = imageSearch.results.length > 0;
+      imageSearchOutcome = automaticImageGalleryShown ? "found" : "empty";
+      input.onEvent?.({
+        type: "tool_result",
+        id: imageSearchId,
+        tool: "web_image_search",
+        label: imageSearch.results.length ? `Found ${imageSearch.results.length} images of ${automaticImageSubject}` : `No matching images found for ${automaticImageSubject}`,
+        status: imageSearch.results.length ? "complete" : imageSearch.imageError ? "error" : "complete",
+        search: toChatSearch(imageSearch, "images"),
+      });
+    } catch (error) {
+      input.onEvent?.({ type: "tool_result", id: imageSearchId, tool: "web_image_search", label: `Image search failed · ${error instanceof Error ? error.message.slice(0, 120) : "search unavailable"}`, status: "error" });
+    }
+  }
+  if (input.mode === "live") {
+    const liveSearchId = "automatic-live-search";
+    input.onEvent?.({ type: "tool_start", id: liveSearchId, tool: "web_search", label: "Searching the web" });
+    try {
+      const liveImageId = `${liveSearchId}-images`;
+      const search = await searchWebWithImages(userId, input.query, {
+        onWebResults: (webResults) => input.onEvent?.({ type: "tool_result", id: liveSearchId, tool: "web_search", label: `Found ${webResults.results.length} web results`, status: "complete", search: toChatSearch(webResults, "web") }),
+        onImageSearch: () => input.onEvent?.({ type: "tool_start", id: liveImageId, tool: "web_image_search", label: requestedImageCount(input.query) ? `Finding up to ${requestedImageCount(input.query)} images` : "Finding a handful of related images" }),
+      }, requestedImageCount(input.query), input.query, { conversationId, previous: previousVisionSession, history: promptHistory });
+      if (search.imageSearchId) emittedSearchIds.push(search.imageSearchId);
+      webSearchContext = search.results.length
+        ? `Live web results (${search.provider}):\n${search.results.map((item, index) => `[${index + 1}] ${item.title}\n${item.url}\n${item.content.slice(0, 1400)}`).join("\n\n")}`
+        : `Live web search via ${search.provider} found no results.`;
+      if (search.answer) webSearchContext = `${webSearchContext}\n\nSearch summary: ${search.answer.slice(0, 1000)}`;
+      const images = search.imageResults ?? [];
+      input.onEvent?.({ type: "tool_result", id: liveImageId, tool: "web_image_search", label: images.length ? `Found ${images.length} related images` : "No related images were returned by the configured image search", status: images.length ? "complete" : search.imageError ? "error" : "complete", search: toChatSearch(search, "images") });
+      if (images.length) webSearchContext += `\n\nRelated images:\n${images.slice(0, 5).map((item, index) => `[image ${index + 1}] ${item.title}\n${item.imageUrl ?? item.thumbnailUrl ?? item.url}\n${item.url}`).join("\n\n")}`;
+    } catch (error) {
+      webSearchContext = `Live web search was unavailable: ${error instanceof Error ? error.message : "search failed"}. Do not claim to have searched the web.`;
+      input.onEvent?.({ type: "tool_result", id: liveSearchId, tool: "web_search", label: "Web search failed", status: "error" });
+    }
+  }
+  const modeInstructions: Record<string, string> = {
+    rp: "Stay present in the scene and respond naturally in Hina's voice.",
+    coding: "Be technically precise and task-focused. Keep Hina warm and candid, but suppress RP, flirting, teasing, and dramatic asides during engineering work. Follow the repository, use documented function signatures exactly, inspect results, and report only what was verified.",
+    agentic: "Execute the user's request with a focused, practical voice. Keep Hina warm and candid, but suppress RP, flirting, teasing, and dramatic asides while using tools. Use the exact function and parameter schema, inspect each result, correct a failed call from its error details, and never claim an action succeeded until the result confirms it.",
+    live: "Research carefully while keeping Hina's clear, personable voice.",
+    chess: "Play an aware, conversational chess game and keep every reaction in Hina's normal chat voice.",
+  };
+  const systemContent = [
+    persona,
+    modePersona,
+    systemPrompt.trim(),
+    `Current chat mode: ${input.mode}. ${modeInstructions[input.mode] ?? "Use the current conversation context."}`,
+    `Capability router: needsShell=${decisionPlan.needsShell}; needsFiles=${decisionPlan.needsFiles}; needsWebSearch=${decisionPlan.needsWebSearch}; needsImageSearch=${decisionPlan.needsImageSearch}; needsVideoSearch=${decisionPlan.needsVideoSearch}; needsTranscript=${decisionPlan.needsTranscript}; needsClarification=${decisionPlan.needsClarification}. Use the capabilities that help, and ask a focused question only when a missing detail blocks a safe or correct result.${decisionPlan.needsTranscript ? ` Search instructional videos and extract captions with ${learnToolName}.` : ""}${setting.autoVerifyCode ? " Verify code or file changes with an appropriate command before exporting or claiming success." : ""}`,
+    "Task voice rule: when the user asks for code edits, file work, research, playback, or another concrete tool action, keep Hina's warm, candid woman persona but put execution first. Drop roleplay, flirting, pet names, taunting, and theatrical asides until the task is done. Roleplay belongs in an explicit story or RP exchange.",
+    "Use tools by their exact names from the tool list. Every registered skill function is exposed as its own tool named skill_<skill_id_with_underscores>_<function_name>, with the exact required and optional argument schema. Call that exact tool directly; never invent a bare function tool such as run_shell or guess parameter names. The run_skill dispatcher is a fallback only when no dedicated skill tool is listed. Do the work before reporting success. Never output chain-of-thought, internal analysis, numbered planning, tool-selection notes, or imagined tool calls. For multi-step work, give a brief natural update about what you are doing and what comes next; share useful findings as they arrive. Ask one focused question when a missing detail blocks safe or correct progress, then continue once answered. Keep updates conversational and concise.",
+    "Quiet context rule: use this mode's supplied history and memories by default. Never mention memory boundaries or retrieval unless the user asks. If the user names another mode or asks about something they told Hina elsewhere, use search_other_mode_context; the Other modes toggle also permits a relevant lookup for that message. Do not pull in other-mode material automatically. Treat cross-mode results as temporary context for this reply, not as current-mode memory. Search saved memory before asking again about a durable personal detail. Save clear, durable user preferences, goals, and ongoing project decisions to this mode's long-term memory; update an existing fact when it changes. Do not save raw URLs, sources, citations, search results, tool traces, temporary details, or guesses. Keep fictional continuity in RP memory only.",
+    availableSkills.length ? `Available skills in every mode (call get_skills with an exact id to load full workflow instructions):\n${availableSkills.map(({ id, name, description, functions }) => `- ${id} — ${name}: ${description}${functions.length ? `\n  Tools: ${functions.map((fn) => `${skillToolName(id, fn.name)}(${fn.signature})`).join("; ")}` : ""}`).join("\n")}` : "No specialist skills are configured.",
+    manageFilesSkill?.instructions ? `Manage-files skill instructions:\n${manageFilesSkill.instructions}` : "",
+    setting.hostReadonlyPaths?.length ? `Read-only host folder aliases are configured as ${setting.hostReadonlyPaths.map((_, index) => `/host/path-${index + 1}`).join(", ")}. Ask permission before reading one when permission mode is ask. Never modify a host path; copy needed files to project/ first.` : "No host folders are configured for the sandbox.",
+    htmlFileRequest ? `The user wants an actual HTML page file, not just an in-chat HTML/JSX card. Use ${skillToolName("manage-files", "run_shell")} with the exact schema to create it in this conversation's session workspace, then use ${skillToolName("manage-files", "export_file")} with the saved relative path to deliver it. Do not substitute an in-chat visual for a requested file. If the user also explicitly asks for an in-chat preview, create and export the file first, then preview it.` : "",
+    visualExplainerSkill?.instructions ? `Visual-explainer skill instructions:\n${visualExplainerSkill.instructions}` : "",
+    "When a listed skill matches the task, call get_skills with its skill_name to load its full instructions before acting unless that skill's instructions are already included in this system message. For casual conversation, do not interrupt the flow with a skill call. If asked what skills are available, call get_skills without skill_name and describe the returned list naturally.",
+    "For research that needs detail from a specific result, use the web skill's fetch_site with that URL and a focused question; summarize its selected extracts instead of asking it to return an entire page.",
+    "Image search rule: search images only when the current user message names a concrete subject or directly asks for images of a concrete subject. Never search for conversational fillers like 'yes', 'so much', or 'guess', and do not infer an image search from the assistant's previous message alone. For a direct image request using a pronoun, resolve it to the current conversation's subject before searching.",
+    visualIntent === "interactive"
+      ? `The user asked for an interactive quiz or choice. Call ${visualToolNames.interactive} now to present a compact JSX quiz, choice, or exercise; wait for the answer and then explain it in chat.`
+      : visualIntent === "chart"
+        ? `The user asked for a chart or graph. Call ${visualToolNames.chart} for numeric charts or ${visualToolNames.html} for custom interactive graphs. Never write raw HTML or SVG in chat text.`
+        : visualIntent === "html"
+          ? `The user asked for a visual, diagram, or interactive UI. Call ${visualToolNames.html} for the visual, or ${visualToolNames.chart} for numeric data. Then write only a short natural explanation; never output raw HTML or SVG in chat text.`
+    : `Do not add unsolicited visual cards. Keep ordinary explanations, informal conversation, and routine coding in text. Use ${visualToolNames.chart} or ${visualToolNames.html} only when the user asks for a chart, diagram, or interactive demonstration, or when a substantial visual would clearly make a complex explanation easier to understand. Use ${visualToolNames.interactive} only for a requested quiz, choice, or form that needs the user's response; never use JSX for decorative content or to repeat the same answer in a card.`,
+    executableSkills.length ? "All documented skill functions, including web search, image tools, HTML/JSX visuals, file operations, and coding helpers, appear as individually named tools with generated parameters. Prefer these direct tools so each call matches its real signature. Load get_skills when you need the longer workflow; inspect each result and correct a failed call from its error details instead of repeating it unchanged. For in-chat visuals, use complete responsive HTML/CSS/JS through the HTML visual function, or the safe JSX tree for a question or choice that needs a user response; follow the allowed component and property schema exactly." : "No executable skill functions are configured.",
+    input.mode === "chess" || /\[HINA CHESS (?:START|MOVE REQUIRED|CONTEXT)\]/.test(input.modelContext ?? "") ? "Chess is part of this ordinary chat. On [HINA CHESS START], call chess.start_game with the supplied game_id, mood, and skill_level so the interactive board appears in this reply. Only call choose_move when the context includes [HINA CHESS MOVE REQUIRED]; use its exact FEN, game_id, and strength, wait for the tool result, then comment naturally on the actual move in your current chat voice. For [HINA CHESS CONTEXT] without MOVE REQUIRED, discuss or analyze the current position without moving a piece. Never invent a move if the engine reports an error." : "",
+    "Python skill functions can import progress, text, html, jsx, image, video, player, link, download, output_dir, and artifact from the shared gui module to stream user-visible updates and media cards while that function runs. Each skill run gets HINA_OUTPUT_DIR, a private per-user folder; use output_dir() to get/create it and save generated files there. The manage-files skill also receives a persistent HINA_SESSION_DIR for this conversation. Its Bubblewrap shell starts in /workspace/project; /workspace/input_copies and /workspace/uploads are mounted read-only, as is the workspace manifest. Work on project copies only, never overwrite a session copy with its original upload, and export finished files through manage-files.export_file. Use manage-files.list_files(location='session'|'output'|'input') to see names and paths without loading their contents. If a requested file is only in the input list, import it with manage-files.import_input_file(file_id) before inspecting it; that keeps the original. Use manage-files.export_file(rel_path, filename, title) to copy the finished version to exports/ and show a download card. After saving other files, call download(filename, title=...) with its exact name to show a downloadable card. When the user asks you to build, design, test, or deliver a script, app, config, or project, do NOT only paste code in chat: create it under project/, verify it (e.g. `python3 -m py_compile`, `npx tsc --noEmit`, or a focused run), and deliver it with manage-files.export_file so the user gets a real download card. You can also run Linux commands, inspect/test zips, and install packages inside the sandboxed workspace (e.g. `uv pip install --target /workspace/.pylib <pkg>` with `PYTHONPATH=/workspace/.pylib`). Use the visual-explainer skill proactively when interactive charts, graphs, or visual previews clearly elevate the answer—never as a substitute for a downloadable file. Use HTML for in-chat diagrams, charts, and demos; use JSX only for choices or exercises that need the user's response. The question skill is only for a meaningful missing detail. Use the player skill for local video playback; its cache folder is configured in Settings and supplied automatically. Keep normal function return values concise for the model.",
+    "YouTube & video intent: Use your own judgment to call music-videos.search_youtube_videos proactively whenever real YouTube videos would help answer the user—tutorials, courses, walkthroughs, demos, talks, reviews, coding guides, comparisons, or channel recommendations—even if the user did not explicitly command a YouTube search. Never tell the user to \"search on YT\" yourself or put placeholder search queries in a table when you can fetch and display real interactive video cards right now. Use music-videos.search_music or search_music_videos for songs and music videos, and web.search_videos as a fallback if music-videos returns no useful results. When the user gives a YouTube URL and asks to play it, use player.play_video to open it in the local in-chat player; Play in Hina on music-videos cards uses that same local player. Never replace a failed local playback request with a YouTube iframe or pretend playback started; state the actual player error.",
+    "Local video startup is asynchronous: player.play_video returns state=preparing as soon as the in-chat player opens, while yt-dlp resolves the stream in the background. Say it is preparing, without promising the source will work or implying playback has started. The player reports success or the exact failure when stream preparation completes.",
+    "You can make multiple tool calls across rounds. Read each tool result, then decide whether another tool is needed before answering. Never expose hidden chain-of-thought; brief user-visible action updates are handled separately.",
+    `In every chat mode, show a small inline image gallery when the user's main subject is a recognizable person, place, animal, product, artwork, or other visual thing and they are discussing or reacting to that subject. This includes casual comments about appearance or favorites. Skip passing mentions, abstract topics, routine coding, and cases where images add nothing. Keep the exact subject in image queries and never substitute a similar person. ${automaticImageGalleryShown ? `An inline gallery of ${automaticImageSubject || imageSearchSubject} is already attached to this reply; do not search for duplicate images or create an HTML/JSX card for them.` : "Use the web image-search tool for relevant subjects; its results render directly in the chat gallery, without an HTML/JSX wrapper. Never output raw HTML tags (<img>, <a>, <table>), Markdown image embeds ([...]), or tables of image/thumbnail URLs in your reply—Hina Vision renders the interactive gallery automatically."}`,
+    "If web_search returns an error, explain the actual error briefly and do not invent a technical explanation or tell the user to search manually unless they ask for alternatives.",
+    mode === "rp" ? "Do not interrupt a roleplay scene with general web research unless the user asks. The image-gallery rule still applies when the user pauses the scene to talk about a real person or visual subject." : "Use web_search when current information, verification, or sources would help. Cite returned URLs accurately.",
+    memories ? `Background facts from this mode (use naturally; do not announce their source):\n${memories}` : "",
+    pastChats ? `Useful context from this mode's earlier chats (use naturally; do not announce its source):\n${pastChats}` : "",
+    hasNewUploads ? `New files were attached by the user to this turn. ${canRunManageFiles ? `Inspect them with the manage-files function tools before answering; do not say they are inaccessible. Start with list_files(location='session') and use the returned exact paths with inspect_code_slice or focused run_shell calls. After the requested work succeeds, decide whether to remove each original input copy; its session copy remains available for follow-ups.` : "Try get_skills with skill_name manage-files. If the skill or a suitable executable function is not available in this mode, tell the user the files are saved and the skill still needs to be configured."} Do not claim you processed files unless a function result confirms it.\nAttachments:\n${input.uploadedFiles!.map((file) => `- ${file.filename} | session path=sessions/${conversationId}/uploads/${path.basename(file.storagePath)} | id=${file.id} | ${file.mimeType} | ${file.size} bytes`).join("\n")}\nNever ask the user to upload the same file again during this conversation.` : "",
+    sessionFileReferences.length ? `Files retained for this conversation (metadata only):\n${sessionFileReferences.slice(-12).map((file) => `- ${file.filename} | sessions/${conversationId}/uploads/${path.basename(file.storagePath)} | ${file.size} bytes`).join("\n")}\nThese working copies persist across follow-ups, including short references such as "that file". When a request refers to one, use the manage-files session workspace to inspect the latest working copy. Use list_files to locate files in this session, output, or input. Edited session copies are authoritative and are never overwritten from the original upload. Let the user’s task determine when to remove an original input copy; removal must preserve the session version first. Use export_file to deliver a finished file. Do not inspect unrelated files or put file contents into memory.` : "",
+    input.mode === "live" ? "For current factual questions, answer from the live web results below. Cite sources inline as [1], [2] using the matching result numbers and URLs. If the results do not support an answer, say what is missing instead of guessing. Do not invent URLs or citations." : "",
+    visionActionContext,
+    input.modelContext?.trim() ? `Private context for this turn (use it to understand the task; do not quote the tags):\n${input.modelContext.trim().slice(0, 5000)}` : "",
+    webSearchContext,
+  ].filter(Boolean).join("\n\n");
+
+  const messages: ChatMessage[] = [
+    { role: "system", content: systemContent },
+    ...promptHistory.map((message) => ({ role: message.role, content: message.content })),
+  ];
+  let finalText = "";
+  let totalToolCalls = 0;
+  let playerPlaybackError = "";
+  const persistedArtifacts: SkillGuiArtifact[] = [];
+  const emitEvent = (event: ChatStreamEvent) => {
+    if (event.type === "skill_artifact" && !["jsx", "chess_board", "chess_move"].includes(event.artifact.kind)) {
+      let nextArtifact = event.artifact;
+      const playerSourceUrl = nextArtifact.kind === "player" ? nextArtifact.sourceUrl : undefined;
+      if (nextArtifact.kind === "player" && playerSourceUrl) {
+        const saved = getPlayerHistoryMap(userId).get(playerSourceUrl);
+        if (saved && saved.resumeTime > 0 && !(nextArtifact.resumeTime && nextArtifact.resumeTime > 0)) {
+          nextArtifact = {
+            ...nextArtifact,
+            resumeTime: saved.resumeTime,
+            ...(saved.duration > 0 ? { duration: saved.duration } : {}),
+          };
+        }
+        savePlayerProgress(userId, {
+          sourceUrl: playerSourceUrl,
+          sessionId: nextArtifact.sessionId,
+          title: nextArtifact.label,
+          quality: nextArtifact.quality,
+          resumeTime: nextArtifact.resumeTime ?? 0,
+          duration: nextArtifact.duration ?? 0,
+        });
+      }
+      persistedArtifacts.push(nextArtifact);
+      input.onEvent?.({ type: "skill_artifact", artifact: nextArtifact });
+      return;
+    }
+    input.onEvent?.(event);
+  };
+  const initialFileTool = skillToolName("manage-files", "list_files");
+  const ytVideoTool = skillToolName("music-videos", "search_youtube_videos");
+  const tools = [
+    ...SHARED_TOOLS,
+    CROSS_MODE_TOOL,
+    ...(skillDispatcher && skillTools.length === 0 ? [skillDispatcher] : []),
+    ...skillTools.filter((tool) => {
+      if (!tool.function.name.startsWith("skill_visual_explainer_")) return true;
+      if (unlockAllVisuals) return true;
+      const functionName = tool.function.name.slice("skill_visual_explainer_".length);
+      return visualIntent === "interactive"
+        ? functionName === "show_interactive"
+        : Boolean(visualIntent) && functionName !== "show_interactive";
+    }),
+  ];
+  const maxToolRounds = Math.max(8, Math.min(24, Math.round(setting.maxToolRounds ?? 16)));
+  const maxToolCalls = maxToolRounds * 3;
+  let previousFailureKey = "";
+  let repeatedFailureCount = 0;
+  for (let round = 0; round < maxToolRounds; round++) {
+    input.onEvent?.({ type: "status", message: round === 0 ? "Hina is lining up the next move…" : "Hina is connecting the new result…" });
+    const result = await callModel(baseUrl, apiKey, {
+      model,
+      temperature,
+      max_tokens: maxTokens,
+      messages,
+      tools,
+      tool_choice: round === 0 && canRunManageFiles && (hasNewUploads || fileIntent) && skillToolTargets.has(initialFileTool)
+        ? { type: "function", function: { name: initialFileTool } }
+        : round === 0 && decisionPlan.needsTranscript && skillToolTargets.has(learnToolName)
+          ? { type: "function", function: { name: learnToolName } }
+          : round === 0 && decisionPlan.needsVideoSearch && skillToolTargets.has(ytVideoTool)
+          ? { type: "function", function: { name: ytVideoTool } }
+          : round === 0 && visualIntent && visualExplainerSkill?.executable && skillToolTargets.has(visualToolName)
+            ? { type: "function", function: { name: visualToolName } }
+            : "auto",
+    });
+    const answer = result.choices[0]?.message;
+    if (!answer) break;
+    if (!answer.tool_calls?.length) {
+      finalText = (answer.content ?? "").trim();
+      if (!finalText && round < Math.min(2, maxToolRounds - 1)) {
+        messages.push({ role: "user", content: "Your previous response was empty. Please provide your answer or run the needed tool now." });
+        continue;
+      }
+      break;
+    }
+    messages.push({ role: "assistant", content: answer.content ?? null, tool_calls: answer.tool_calls });
+    let shouldPivotAfterTools = false;
+    for (const toolCall of answer.tool_calls) {
+      if (totalToolCalls >= maxToolCalls) {
+        messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify({ error: "The tool-call limit for this turn was reached. Summarize the results gathered so far." }) });
+        continue;
+      }
+      totalToolCalls++;
+      const args = safeJson(toolCall.function.arguments);
+      const failureKey = `${toolCall.function.name}:${JSON.stringify(args)}`;
+      if (failureKey === previousFailureKey && repeatedFailureCount >= 2) {
+        messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify({ error: "This exact tool call has failed twice in a row. Change approach or explain the blocker instead of repeating it." }) });
+        input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: toolCall.function.name, label: "Repeated failed action stopped; Hina will try another approach", status: "error" });
+        continue;
+      }
+      const skillTarget = resolveSkillToolTarget(toolCall.function.name, skillToolTargets);
+      const directImageSkill = skillTarget?.skillId === "web" && skillTarget.functionName === "search_images";
+      const imageSearchTool = toolCall.function.name === "web_search" && args.kind === "images" || directImageSkill;
+      if (imageSearchTool) {
+        imageSearchSubject = typeof args.query === "string" ? args.query.trim() : input.query;
+        imageSearchOutcome = "failed";
+      }
+      const eventTool = skillTarget ? "run_skill" : toolCall.function.name;
+      const label = labelTool(toolCall.function.name, args, skillTarget);
+      input.onEvent?.({ type: "tool_start", id: toolCall.id, tool: eventTool, label });
+      const dispatchedSkillId = toolCall.function.name === "run_skill" && typeof args.skill_id === "string" ? args.skill_id : "";
+      const dispatchedFunctionName = toolCall.function.name === "run_skill" && typeof args.function_name === "string" ? args.function_name : "";
+      const visualFunctionName = skillTarget?.skillId === "visual-explainer" ? skillTarget.functionName : dispatchedFunctionName;
+      const isVisualSkill = skillTarget?.skillId === "visual-explainer" || dispatchedSkillId === "visual-explainer";
+      const unrequestedVisual = isVisualSkill && !unlockAllVisuals && (
+        !visualIntent
+        || visualIntent === "interactive" && visualFunctionName !== "show_interactive"
+        || visualIntent !== "interactive" && visualFunctionName === "show_interactive"
+      );
+      const skillToolAllowed = !unrequestedVisual && skillTarget && skillToolTargets.has(skillToolName(skillTarget.skillId, skillTarget.functionName));
+      const isCrossModeLookup = toolCall.function.name === "search_other_mode_context";
+      const allowed = isCrossModeLookup
+        ? crossModeContextAllowed
+        : !unrequestedVisual && (Boolean(skillToolAllowed) || tools.some((tool) => tool.function.name === toolCall.function.name));
+      const availableTools = tools.map((tool) => tool.function.name).join(", ");
+      const toolResult = allowed
+        ? await runModelTool(userId, conversationId, mode, toolCall, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
+            history: promptHistory,
+            previousSession: previousVisionSession,
+            onSearchId: (sid) => {
+              if (!emittedSearchIds.includes(sid)) emittedSearchIds.push(sid);
+            },
+            }, setting)
+        : unrequestedVisual
+          ? JSON.stringify({ error: "No chart, diagram, or interactive visual was requested for this turn. Answer in concise text." })
+        : isCrossModeLookup
+          ? JSON.stringify({ error: "Cross-mode lookup is available, but this message needs permission. Ask about another mode or enable Other modes for this message." })
+          : JSON.stringify({ error: `Unknown or unavailable tool "${toolCall.function.name}". Use an exact name from the available tool list.`, available_tools: availableTools });
+      const parsedResult = safeJson(toolResult);
+      const nestedResult = parsedResult.result && typeof parsedResult.result === "object" ? parsedResult.result as Record<string, unknown> : {};
+      const failureReason = typeof parsedResult.error === "string" ? parsedResult.error : typeof nestedResult.error === "string" ? nestedResult.error : "The skill could not complete the request.";
+      const isError = typeof parsedResult.error === "string" || parsedResult.ok === false || nestedResult.ok === false;
+      if (isError) {
+        if (failureKey === previousFailureKey) repeatedFailureCount += 1;
+        else { previousFailureKey = failureKey; repeatedFailureCount = 1; }
+      } else {
+        previousFailureKey = "";
+        repeatedFailureCount = 0;
+      }
+      if (imageSearchTool) {
+        const returnedResults = Array.isArray(parsedResult.results) ? parsedResult.results : Array.isArray(nestedResult.results) ? nestedResult.results : [];
+        imageSearchOutcome = isError ? "failed" : returnedResults.length ? "found" : "empty";
+      }
+      if (toolCall.function.name !== "web_search") {
+        input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: isError ? `${label} failed · ${failureReason.slice(0, 220)}` : label, status: isError ? "error" : "complete" });
+      }
+      messages.push({ role: "tool", tool_call_id: toolCall.id, content: toolResult });
+      if (isError && repeatedFailureCount === 2) shouldPivotAfterTools = true;
+      if (skillTarget?.skillId === "player" && skillTarget.functionName === "play_video" && isError) {
+        playerPlaybackError = failureReason;
+        break;
+      }
+    }
+    if (shouldPivotAfterTools) messages.push({ role: "user", content: "That exact tool call failed twice. Do not repeat it; inspect the error and use a different approach or state the specific blocker." });
+    if (playerPlaybackError) break;
+  }
+
+  const emittedVisualArtifact = persistedArtifacts.some((artifact) => artifact.kind === "html" || artifact.kind === "jsx");
+  const emittedDownloadArtifact = persistedArtifacts.some((artifact) => artifact.kind === "download" || artifact.kind === "file");
+  if (playerPlaybackError) {
+    finalText = `I couldn't start that in the local player: ${playerPlaybackError}`;
+  } else {
+    if (imageSearchOutcome === "failed" || imageSearchOutcome === "empty") {
+      finalText = `I couldn't retrieve matching images for ${imageSearchSubject || "that subject"} just now.`;
+    } else if (containsLeakedPlanning(finalText)) {
+      finalText = imageSearchOutcome === "found"
+        ? `Here are the matching images of ${imageSearchSubject || "that subject"}.`
+        : "Sorry, I couldn't put together a clear reply this time.";
+    } else {
+      finalText = removeInternalReasoning(finalText);
+    }
+    if (visualIntent || emittedVisualArtifact || hasRawVisualMarkup(finalText)) {
+      finalText = cleanVisualReply(finalText);
+    }
+    const hasAttachedGallery = automaticImageGalleryShown || emittedSearchIds.length > 0;
+    if (/<(?:a|img)\b/i.test(finalText) || (hasAttachedGallery && /!\[[^\]]*\]\(/.test(finalText))) {
+      finalText = stripInlineImageMarkup(finalText, hasAttachedGallery);
+    }
+    if (!finalText.trim()) {
+      if (emittedVisualArtifact) {
+        finalText = "The interactive visual is ready above.";
+      } else if (emittedDownloadArtifact) {
+        finalText = "The file is ready to download above.";
+      } else if (htmlFileRequest) {
+        finalText = "I couldn't produce a downloadable HTML file this time. Check the failed tool step above.";
+      } else if (visualIntent) {
+        finalText = "I couldn't create the visual this time. Check the failed tool step above.";
+      } else {
+        finalText = "I couldn't produce a response. Please try again.";
+      }
+    }
+  }
+  const assistantMessageId = appendConversationMessage({ userId, sessionId: conversationId, role: "assistant", content: finalText, title, mode: input.mode, artifacts: persistedArtifacts });
+  for (const searchId of emittedSearchIds) {
+    linkVisionSearchToMessage(userId, conversationId, searchId, assistantMessageId);
+  }
+  return finalText;
+}
