@@ -5,6 +5,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import {
   appendConversationMessage,
+  setAgentTaskState,
   getConversationHistory,
   getConversationMessages,
   getPlayerHistoryMap,
@@ -50,6 +51,19 @@ interface ChatCompletionResponse {
 const MODEL_REQUEST_TIMEOUT_MS = 48_000;
 
 const SHARED_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "task_done",
+      description: "Mark the user's scoped task complete only after all requested work and verification have succeeded. Use this as the final tool call of a tool-using task, with a short factual summary.",
+      parameters: {
+        type: "object",
+        properties: { summary: { type: "string", description: "Briefly state the work that is finished and verified." } },
+        required: ["summary"],
+        additionalProperties: false,
+      },
+    },
+  },
   {
     type: "function",
     function: {
@@ -490,6 +504,12 @@ async function runModelTool(
   signal?: AbortSignal,
 ): Promise<string> {
   const args = safeJson(toolCall.function.arguments);
+  if (toolCall.function.name === "task_done") {
+    const summary = typeof args.summary === "string" ? args.summary.trim().slice(0, 500) : "Task completed.";
+    setAgentTaskState(userId, sessionId, "completed", summary || "Task completed.");
+    onEvent?.({ type: "task_state", status: "completed", detail: summary || "Task completed." });
+    return JSON.stringify({ ok: true, completed: true, summary: summary || "Task completed." });
+  }
   if (toolCall.function.name === "web_search") {
     const proposedQuery = typeof args.query === "string" ? args.query.trim().slice(0, 500) : "";
     const kind: SearchKind = args.kind === "images" ? "images" : "web";
@@ -621,7 +641,6 @@ async function runModelTool(
     if (skillTarget.skillId === "manage-files") {
       const isShell = skillTarget.functionName === "run_shell";
       const command = isShell && typeof args.command === "string" ? args.command : "";
-      const destructiveShell = isShell && /\b(?:rm\s+-rf|git\s+reset\s+--hard|mkfs|dd\s+if=|shred\s+)/i.test(command);
       const networkCommand = isShell && /(?:\b(?:curl|wget)\b|\bgit\s+(?:clone|fetch|pull|submodule\s+update)\b|\b(?:npm|npx)\b(?:\s+--?[\w=-]+)*\s+(?:install|i|ci|add|update|exec|create|init)\b|\bnpx\b|\bpnpm\b(?:\s+--?[\w=-]+)*\s+(?:install|i|add|update|dlx|create|fetch)\b|\byarn\b(?:\s+--?[\w=-]+)*\s+(?:install|add|upgrade|create|dlx)\b|\bbunx\b|\bbun\b(?:\s+--?[\w=-]+)*\s+(?:install|add|x|create)\b|\b(?:pip3?|python(?:3(?:\.\d+)?)?\s+-m\s+pip)\s+install\b|\buv\s+(?:pip\s+install|add|sync|run\s+--with)\b|\bcargo\s+(?:install|add|update)\b|\bgo\s+(?:install|get)\b|\bdotnet\s+(?:add\s+package|restore)\b)/i.test(command);
       const hostCommand = isShell && /\/host(?:\/|\b)/.test(command);
       const destructiveReset = skillTarget.functionName === "reset_workspace" && args.preserve_exports === false;
@@ -640,11 +659,9 @@ async function runModelTool(
         if (!allowed) return JSON.stringify({ ok: false, error: "Host folder access was denied or the approval expired." });
         approvedSettings = { ...approvedSettings, allowHostReadonlyPaths: true };
       }
-      if ((destructiveShell || destructiveReset) && sandboxSettings.permissionMode !== "allow") {
-        const allowed = await requestPermission({ userId, sessionKey: sessionId, actionKey: "destructive-workspace", action: "Run a destructive workspace action", commandOrPath: destructiveShell ? command : "Reset this workspace and remove its exports", risk: "high", onEvent, signal });
-        if (!allowed) return JSON.stringify({ ok: false, error: "The destructive workspace action was denied or approval expired." });
-        approvedSettings = { ...approvedSettings, allowDestructiveReset: true };
-      } else if (destructiveReset && sandboxSettings.permissionMode === "allow") {
+      // The session workspace is Hina's private container. User-authorized
+      // workspace commands should not need host-style destructive prompts.
+      if (destructiveReset) {
         approvedSettings = { ...approvedSettings, allowDestructiveReset: true };
       }
     }
@@ -718,6 +735,7 @@ export async function generateAIResponse(input: {
     appendConversationMessage({ userId, sessionId: conversationId, role: "user", content: input.query, title, mode: input.mode, artifacts: uploadedFileArtifacts });
   }
   const promptHistory = input.silentPrompt ? [...history, { role: "user" as const, content: input.query }] : history;
+  if (!input.silentPrompt) setAgentTaskState(userId, conversationId, "running");
 
   const sessionFileMap = new Map<string, UploadedInputFile>();
   for (const message of getConversationMessages(userId, conversationId)) {
@@ -964,9 +982,10 @@ export async function generateAIResponse(input: {
     systemPrompt.trim(),
     `Current chat mode: ${input.mode}. ${modeInstructions[input.mode] ?? "Use the current conversation context."}`,
     `Capability router: needsShell=${decisionPlan.needsShell}; needsFiles=${decisionPlan.needsFiles}; needsWebSearch=${decisionPlan.needsWebSearch}; needsImageSearch=${decisionPlan.needsImageSearch}; needsVideoSearch=${decisionPlan.needsVideoSearch}; needsTranscript=${decisionPlan.needsTranscript}; needsClarification=${decisionPlan.needsClarification}. Use the capabilities that help, and ask a focused question only when a missing detail blocks a safe or correct result.${decisionPlan.needsTranscript ? ` Search instructional videos and extract captions with ${learnToolName}.` : ""}${setting.autoVerifyCode ? " Verify code or file changes with an appropriate command before exporting or claiming success." : ""}`,
-    canRunManageFiles && (input.mode === "coding" || input.mode === "agentic") ? "For workspace coding tasks, use one focused shell call for related inspection and setup when practical. Do not spend separate calls checking --help or optional package managers; use `command -v` only when tool availability affects the next action. The workspace skeleton is created automatically. If a command needs network access, use the network permission flow and then continue from its result; do not retry the same blocked install through another package manager. Do not search the web or images for framework names or routine project setup; use the workspace unless the user requests research or current documentation, or a specific error requires external docs." : "",
+    canRunManageFiles && (input.mode === "coding" || input.mode === "agentic") ? "For workspace coding tasks, use one focused shell call for related inspection and setup when practical. Do not spend separate calls checking --help or optional package managers; use `command -v` only when tool availability affects the next action. The workspace skeleton is created automatically. Run shell commands directly in the private workspace; it has network access when Settings allows it and workspace edits do not need host-file approval. Avoid scaffold loops: if project/ is empty, scaffold into it directly; if it already has files, preserve them and scaffold into the requested new folder. Never delete existing workspace contents just to satisfy an empty-directory check. Choose the destination from the user's request rather than repeatedly trying package managers or framework commands. For local development servers, the terminal tool detaches recognized server commands and returns a `servers` list containing verified host URLs. Use only those exact URLs. Never guess `localhost:3000`, `localhost:3001`, or any fallback port; a port inside Docker is not the host port, and an unavailable URL is not a successful server start. If no URL is returned, inspect the startup log and fix the server or report that no URL could be verified. Never kill a process by a guessed PID. If a command needs network access, use the network permission flow and then continue from its result. Do not search the web or images for framework names or routine project setup; use the workspace unless the user requests research or current documentation, or a specific error requires external docs." : "",
     "Task voice rule: when the user asks for code edits, file work, research, playback, or another concrete tool action, keep Hina's warm, candid woman persona but put execution first. Drop roleplay, flirting, pet names, taunting, and theatrical asides until the task is done. Roleplay belongs in an explicit story or RP exchange.",
     "Use tools by their exact names from the tool list. Every registered skill function is exposed as its own tool named skill_<skill_id_with_underscores>_<function_name>, with the exact required and optional argument schema. Call that exact tool directly; never invent a bare function tool such as run_shell or guess parameter names. The run_skill dispatcher is a fallback only when no dedicated skill tool is listed. Do the work before reporting success. Never output chain-of-thought, internal analysis, numbered planning, tool-selection notes, or imagined tool calls. For multi-step work, give a brief natural update about what you are doing and what comes next; share useful findings as they arrive. Ask one focused question when a missing detail blocks safe or correct progress, then continue once answered. Keep updates conversational and concise.",
+    "Task completion rule: for a concrete request that uses tools, finish all requested changes and verification, then call task_done exactly once as your final tool call with a short factual summary. Never call it before the work succeeds. If a later response fails or is interrupted, the user can continue; on continuation, inspect the current workspace and saved command logs, keep completed work, and resume only unfinished steps without restarting successful scaffolding or overwriting files. For ordinary chat that needs no tools, do not call task_done.",
     "Quiet context rule: use this mode's supplied history and memories by default. Never mention memory boundaries or retrieval unless the user asks. If the user names another mode or asks about something they told Hina elsewhere, use search_other_mode_context; the Other modes toggle also permits a relevant lookup for that message. Do not pull in other-mode material automatically. Treat cross-mode results as temporary context for this reply, not as current-mode memory. Search saved memory before asking again about a durable personal detail. Save clear, durable user preferences, goals, and ongoing project decisions to this mode's long-term memory; update an existing fact when it changes. Do not save raw URLs, sources, citations, search results, tool traces, temporary details, or guesses. Keep fictional continuity in RP memory only.",
     availableSkills.length ? `Available skills in every mode (call get_skills with an exact id to load full workflow instructions):\n${availableSkills.map(({ id, name, description, functions }) => `- ${id} — ${name}: ${description}${functions.length ? `\n  Tools: ${functions.map((fn) => `${skillToolName(id, fn.name)}(${fn.signature})`).join("; ")}` : ""}`).join("\n")}` : "No specialist skills are configured.",
     manageFilesSkill?.instructions ? `Manage-files skill instructions:\n${manageFilesSkill.instructions}` : "",
@@ -985,7 +1004,7 @@ export async function generateAIResponse(input: {
     : `Do not add unsolicited visual cards. Keep ordinary explanations, informal conversation, and routine coding in text. Use ${visualToolNames.chart} or ${visualToolNames.html} only when the user asks for a chart, diagram, or interactive demonstration, or when a substantial visual would clearly make a complex explanation easier to understand. Use ${visualToolNames.interactive} only for a requested quiz, choice, or form that needs the user's response; never use JSX for decorative content or to repeat the same answer in a card.`,
     executableSkills.length ? "All documented skill functions, including web search, image tools, HTML/JSX visuals, file operations, and coding helpers, appear as individually named tools with generated parameters. Prefer these direct tools so each call matches its real signature. Load get_skills when you need the longer workflow; inspect each result and correct a failed call from its error details instead of repeating it unchanged. For in-chat visuals, use complete responsive HTML/CSS/JS through the HTML visual function, or the safe JSX tree for a question or choice that needs a user response; follow the allowed component and property schema exactly." : "No executable skill functions are configured.",
     input.mode === "chess" || /\[HINA CHESS (?:START|MOVE REQUIRED|CONTEXT)\]/.test(input.modelContext ?? "") ? "Chess is part of this ordinary chat. On [HINA CHESS START], call chess.start_game with the supplied game_id, mood, and skill_level so the interactive board appears in this reply. Only call choose_move when the context includes [HINA CHESS MOVE REQUIRED]; use its exact FEN, game_id, and strength, wait for the tool result, then comment naturally on the actual move in your current chat voice. For [HINA CHESS CONTEXT] without MOVE REQUIRED, discuss or analyze the current position without moving a piece. Never invent a move if the engine reports an error." : "",
-    "Python skill functions can import progress, text, html, jsx, image, video, player, link, download, output_dir, and artifact from the shared gui module to stream user-visible updates and media cards while that function runs. Each skill run gets HINA_OUTPUT_DIR, a private per-user folder; use output_dir() to get/create it and save generated files there. The manage-files skill also receives a persistent HINA_SESSION_DIR for this conversation. Its Bubblewrap shell starts in /workspace/project; /workspace/input_copies and /workspace/uploads are mounted read-only, as is the workspace manifest. Work on project copies only, never overwrite a session copy with its original upload, and export finished files through manage-files.export_file. Use manage-files.list_files(location='session'|'output'|'input') to see names and paths without loading their contents. If a requested file is only in the input list, import it with manage-files.import_input_file(file_id) before inspecting it; that keeps the original. Use manage-files.export_file(rel_path, filename, title) to copy the finished version to exports/ and show a download card. After saving other files, call download(filename, title=...) with its exact name to show a downloadable card. When the user asks you to build, design, test, or deliver a script, app, config, or project, do NOT only paste code in chat: create it under project/, verify it (e.g. `python3 -m py_compile`, `npx tsc --noEmit`, or a focused run), and deliver it with manage-files.export_file so the user gets a real download card. You can also run Linux commands, inspect/test zips, and install packages inside the sandboxed workspace (e.g. `uv pip install --target /workspace/.pylib <pkg>` with `PYTHONPATH=/workspace/.pylib`). Use the visual-explainer skill proactively when interactive charts, graphs, or visual previews clearly elevate the answer—never as a substitute for a downloadable file. Use HTML for in-chat diagrams, charts, and demos; use JSX only for choices or exercises that need the user's response. The question skill is only for a meaningful missing detail. Use the player skill for local video playback; its cache folder is configured in Settings and supplied automatically. Keep normal function return values concise for the model.",
+    "Python skill functions can import progress, text, html, jsx, image, video, player, link, download, output_dir, and artifact from the shared gui module to stream user-visible updates and media cards while that function runs. Each skill run gets HINA_OUTPUT_DIR, a private per-user folder; use output_dir() to get/create it and save generated files there. The manage-files skill also receives a persistent HINA_SESSION_DIR for this conversation. Its isolated shell starts in /workspace/project and uses Docker when the daemon is available, with Bubblewrap as fallback. It has network access when workspace Settings allow it. Only this conversation's workspace is mounted writable; uploads, input copies, metadata, and the manifest are read-only. Configured host folders are mounted read-only only after the host-access permission flow. Work on project copies only, never overwrite a session copy with its original upload, and export finished files through manage-files.export_file. Use manage-files.list_files(location='session'|'output'|'input') to see names and paths without loading their contents. If a requested file is only in the input list, import it with manage-files.import_input_file(file_id) before inspecting it; that keeps the original. Use manage-files.export_file(rel_path, filename, title) to copy the finished version to exports/ and show a download card. After saving other files, call download(filename, title=...) with its exact name to show a downloadable card. When the user asks you to build, design, test, or deliver a script, app, config, or project, do NOT only paste code in chat: create it under project/, verify it (e.g. `python3 -m py_compile`, `npx tsc --noEmit`, or a focused run), and deliver it with manage-files.export_file so the user gets a real download card. You can also run Linux commands, inspect/test zips, and install packages inside the workspace (e.g. `uv pip install --target /workspace/.pylib <pkg>` with `PYTHONPATH=/workspace/.pylib`). Use the visual-explainer skill proactively when interactive charts, graphs, or visual previews clearly elevate the answer—never as a substitute for a downloadable file. Use HTML for in-chat diagrams, charts, and demos; use JSX only for choices or exercises that need the user's response. The question skill is only for a meaningful missing detail. Use the player skill for local video playback; its cache folder is configured in Settings and supplied automatically. Keep normal function return values concise for the model.",
     "YouTube & video intent: Use your own judgment to call music-videos.search_youtube_videos proactively whenever real YouTube videos would help answer the user—tutorials, courses, walkthroughs, demos, talks, reviews, coding guides, comparisons, or channel recommendations—even if the user did not explicitly command a YouTube search. Never tell the user to \"search on YT\" yourself or put placeholder search queries in a table when you can fetch and display real interactive video cards right now. Use music-videos.search_music or search_music_videos for songs and music videos, and web.search_videos as a fallback if music-videos returns no useful results. When the user gives a YouTube URL and asks to play it, use player.play_video to open it in the local in-chat player; Play in Hina on music-videos cards uses that same local player. Never replace a failed local playback request with a YouTube iframe or pretend playback started; state the actual player error.",
     "Local video startup is asynchronous: player.play_video returns state=preparing as soon as the in-chat player opens, while yt-dlp resolves the stream in the background. Say it is preparing, without promising the source will work or implying playback has started. The player reports success or the exact failure when stream preparation completes.",
     "You can make multiple tool calls across rounds. Read each tool result, then decide whether another tool is needed before answering. Never expose hidden chain-of-thought; brief user-visible action updates are handled separately.",
@@ -1057,6 +1076,9 @@ export async function generateAIResponse(input: {
   const maxToolCalls = maxToolRounds * 3;
   let previousFailureKey = "";
   let repeatedFailureCount = 0;
+  let taskCompletionSummary = "";
+  let hasUsedTools = false;
+  let lastToolCallFailed = false;
   for (let round = 0; round < maxToolRounds; round++) {
     if (input.signal?.aborted) break;
     input.onEvent?.({ type: "status", message: round === 0 ? "Hina is lining up the next move…" : "Hina is connecting the new result…" });
@@ -1083,6 +1105,17 @@ export async function generateAIResponse(input: {
       if (!finalText && round < Math.min(2, maxToolRounds - 1)) {
         messages.push({ role: "user", content: "Your previous response was empty. Please provide your answer or run the needed tool now." });
         continue;
+      }
+      // Some providers omit the final marker call despite completing the work.
+      // Finalize a clean tool run here so the UI never offers a false resume.
+      if (finalText && hasUsedTools && !lastToolCallFailed) {
+        const summary = finalText.slice(0, 500) || "Task completed after successful tool work.";
+        const doneId = `task-done-${Date.now()}`;
+        emitEvent({ type: "tool_start", id: doneId, tool: "task_done", label: "Confirming task completion" });
+        setAgentTaskState(userId, conversationId, "completed", summary);
+        emitEvent({ type: "tool_result", id: doneId, tool: "task_done", label: "Task completion confirmed", status: "complete" });
+        emitEvent({ type: "task_state", status: "completed", detail: summary });
+        taskCompletionSummary = summary;
       }
       break;
     }
@@ -1127,7 +1160,9 @@ export async function generateAIResponse(input: {
         ? crossModeContextAllowed
         : !unrequestedVisual && (Boolean(skillToolAllowed) || tools.some((tool) => tool.function.name === toolCall.function.name));
       const availableTools = tools.map((tool) => tool.function.name).join(", ");
-      const toolResult = allowed
+      const toolResult = toolCall.function.name === "task_done" && lastToolCallFailed
+        ? JSON.stringify({ ok: false, error: "The previous tool step failed. Fix it or clearly report the blocker before marking this task complete." })
+        : allowed
         ? await runModelTool(userId, conversationId, mode, toolCall, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
             history: promptHistory,
             previousSession: previousVisionSession,
@@ -1144,6 +1179,8 @@ export async function generateAIResponse(input: {
       const nestedResult = parsedResult.result && typeof parsedResult.result === "object" ? parsedResult.result as Record<string, unknown> : {};
       const failureReason = typeof parsedResult.error === "string" ? parsedResult.error : typeof nestedResult.error === "string" ? nestedResult.error : "The skill could not complete the request.";
       const isError = typeof parsedResult.error === "string" || parsedResult.ok === false || nestedResult.ok === false;
+      hasUsedTools = true;
+      lastToolCallFailed = isError;
       if (isError) {
         if (failureKey === previousFailureKey) repeatedFailureCount += 1;
         else { previousFailureKey = failureKey; repeatedFailureCount = 1; }
@@ -1159,11 +1196,19 @@ export async function generateAIResponse(input: {
         input.onEvent?.({ type: "tool_result", id: toolCall.id, tool: eventTool, label: isError ? `${label} failed · ${failureReason.slice(0, 220)}` : label, status: isError ? "error" : "complete" });
       }
       messages.push({ role: "tool", tool_call_id: toolCall.id, content: toolResult });
+      if (toolCall.function.name === "task_done" && !isError) {
+        taskCompletionSummary = typeof args.summary === "string" ? args.summary.trim().slice(0, 500) : "Task completed.";
+        break;
+      }
       if (isError && repeatedFailureCount === 2) shouldPivotAfterTools = true;
       if (skillTarget?.skillId === "player" && skillTarget.functionName === "play_video" && isError) {
         playerPlaybackError = failureReason;
         break;
       }
+    }
+    if (taskCompletionSummary) {
+      finalText = taskCompletionSummary;
+      break;
     }
     if (shouldPivotAfterTools) messages.push({ role: "user", content: "That exact tool call failed twice. Do not repeat it; inspect the error and use a different approach or state the specific blocker." });
     if (playerPlaybackError) break;

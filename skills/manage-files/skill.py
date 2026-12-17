@@ -6,9 +6,12 @@ import json
 import os
 import platform
 import re
+import shlex
+import signal
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 import difflib
@@ -18,6 +21,7 @@ from gui import progress, output_dir, download, html, jsx, terminal_card, file_t
 
 _CORE_DIRS = ("input_copies", "project", "exports", "logs", ".pylib", "meta", "uploads")
 _MANIFEST_NAME = ".hina_manifest.json"
+_IGNORED_PROJECT_DIRS = {"node_modules", ".next", ".git", ".turbo", "dist", "build", "out", "coverage", ".cache", ".venv", "venv"}
 _MAX_ZIP_FILES = 5000
 _MAX_ZIP_UNPACKED = 512 * 1024 * 1024
 _NETWORK_COMMAND = re.compile(
@@ -39,6 +43,23 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _iter_files(base: Path, ignore_generated: bool = False):
+    for directory, subdirectories, filenames in os.walk(base, followlinks=False):
+        if ignore_generated:
+            subdirectories[:] = [name for name in subdirectories if name not in _IGNORED_PROJECT_DIRS]
+        for filename in filenames:
+            path = Path(directory) / filename
+            if path.is_file() and not path.is_symlink():
+                yield path
+
+
+def _project_snapshot(project_root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(project_root).as_posix(): _sha256(path)
+        for path in _iter_files(project_root, ignore_generated=True)
+    }
 
 
 def _redact_sensitive(value: str) -> str:
@@ -129,9 +150,7 @@ def _refresh_manifest(root: Path | None = None) -> dict:
         base = root / directory
         if not base.is_dir():
             continue
-        for path in base.rglob("*"):
-            if not path.is_file() or path.is_symlink():
-                continue
+        for path in _iter_files(base, ignore_generated=directory == "project"):
             rel = path.relative_to(root).as_posix()
             if rel == _MANIFEST_NAME:
                 continue
@@ -159,6 +178,9 @@ def _refresh_manifest(root: Path | None = None) -> dict:
                     records[project_rel] = {"state": "original", "size": path.stat().st_size, "sha256": digest, "originalSha256": digest, "updatedAt": _now_iso()}
                     active.add(project_rel)
     for rel, prior in list(records.items()):
+        if rel.startswith("project/") and _IGNORED_PROJECT_DIRS.intersection(Path(rel).parts[1:]):
+            records.pop(rel, None)
+            continue
         if rel.startswith("project/") and rel not in active and prior.get("state") not in {"deleted", "exported"}:
             records[rel] = {**prior, "state": "deleted", "updatedAt": _now_iso()}
     _save_manifest(data, root)
@@ -216,6 +238,173 @@ def _session_file_refs() -> list[dict[str, str]]:
     return refs
 
 
+_DOCKER_WORKSPACE_IMAGE = "hina-workspace:node26"
+_WORKSPACE_SERVER_PORTS = tuple(range(3000, 3011)) + (4173, 4200, 4321, 5000) + tuple(range(5173, 5181)) + tuple(range(8000, 8011)) + tuple(range(8080, 8091)) + (8888, 9000)
+
+
+def _workspace_container_name(root: Path) -> str:
+    identity = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:20]
+    return f"hina-workspace-{identity}"
+
+
+def _docker_workspace_available() -> bool:
+    """Use Docker when this Hina process can reach its daemon; otherwise use bwrap."""
+    docker = shutil.which("docker")
+    if not docker:
+        return False
+    try:
+        result = subprocess.run([docker, "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True, timeout=3)
+        return result.returncode == 0 and bool(result.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _ensure_docker_workspace_image(docker: str, allow_download: bool) -> tuple[bool, str]:
+    try:
+        present = subprocess.run([docker, "image", "inspect", _DOCKER_WORKSPACE_IMAGE], capture_output=True, text=True, timeout=8)
+        if present.returncode == 0:
+            return True, ""
+        if not allow_download:
+            return False, ""
+        progress("Preparing the private Docker workspace image")
+        dockerfile = Path(__file__).with_name("Dockerfile.workspace")
+        built = subprocess.run(
+            [docker, "build", "--pull", "-t", _DOCKER_WORKSPACE_IMAGE, "-f", str(dockerfile), str(dockerfile.parent)],
+            capture_output=True, text=True, timeout=240,
+        )
+        if built.returncode == 0:
+            return True, ""
+        detail = (built.stdout + "\n" + built.stderr).strip()[-3000:]
+        return False, f"Could not prepare the Docker workspace image: {detail}"
+    except subprocess.TimeoutExpired:
+        return False, "Preparing the Docker workspace image exceeded 240 seconds. Retry after Docker can download the base image."
+    except OSError as exc:
+        return False, f"Could not start Docker: {exc}"
+
+
+def _docker_command(docker: str, *arguments: str, timeout: int = 10) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([docker, *arguments], capture_output=True, text=True, timeout=timeout)
+
+
+def _published_host_port(docker: str, container_name: str, container_port: int) -> int | None:
+    result = _docker_command(docker, "inspect", "--format={{json .NetworkSettings.Ports}}", container_name)
+    try:
+        bindings = json.loads(result.stdout.strip()) if result.returncode == 0 else {}
+        candidates = bindings.get(f"{container_port}/tcp") or []
+        host_port = int(candidates[0]["HostPort"]) if candidates else 0
+        if host_port > 0:
+            return host_port
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError, IndexError):
+        pass
+    # `docker port` is authoritative on engines where inspect does not include
+    # the allocated host port in NetworkSettings yet.
+    result = _docker_command(docker, "port", container_name, f"{container_port}/tcp")
+    match = re.search(r"127\.0\.0\.1:(\d+)", result.stdout)
+    return int(match.group(1)) if result.returncode == 0 and match else None
+
+
+def _ensure_docker_workspace_container(docker: str, root: Path, network_policy: str) -> tuple[bool, str, str]:
+    name = _workspace_container_name(root)
+    inspected = _docker_command(docker, "inspect", "--format={{.State.Running}}", name)
+    exists = inspected.returncode == 0
+    if exists:
+        bindings_raw = _docker_command(docker, "inspect", "--format={{json .HostConfig.PortBindings}}", name).stdout.strip()
+        try:
+            bindings = json.loads(bindings_raw) if bindings_raw else {}
+        except json.JSONDecodeError:
+            bindings = {}
+        if not all(bindings.get(f"{port}/tcp") for port in _WORKSPACE_SERVER_PORTS):
+            progress("Updating this chat's Docker workspace to publish local development ports")
+            removed = _docker_command(docker, "rm", "-f", name, timeout=20)
+            if removed.returncode != 0:
+                return False, name, (removed.stderr or removed.stdout).strip()[-2000:]
+            exists = False
+    if exists:
+        if inspected.stdout.strip() != "true":
+            started = _docker_command(docker, "start", name, timeout=30)
+            if started.returncode != 0:
+                return False, name, (started.stderr or started.stdout).strip()[-2000:]
+    else:
+        progress("Creating this chat's persistent Docker workspace")
+        workspace_mounts = [
+            "--mount", f"type=bind,source={root.resolve()},target=/workspace",
+            "--mount", f"type=bind,source={root / 'input_copies'},target=/workspace/input_copies,readonly",
+            "--mount", f"type=bind,source={root / 'uploads'},target=/workspace/uploads,readonly",
+            "--mount", f"type=bind,source={root / 'meta'},target=/workspace/meta,readonly",
+            "--mount", f"type=bind,source={root / _MANIFEST_NAME},target=/workspace/{_MANIFEST_NAME},readonly",
+        ]
+        create_args = [
+            "create", "--name", name, "--restart", "unless-stopped", "--init", "--read-only",
+            "--network", "bridge" if network_policy == "allow" else "none",
+            *( ["--dns", "1.1.1.1", "--dns", "8.8.8.8"] if network_policy == "allow" else [] ),
+            "--label", "com.hina.workspace=true",
+            "--label", f"com.hina.workspace-id={name.removeprefix('hina-workspace-')}",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "512", "--memory", "4g", "--cpus", "2",
+            "--user", f"{os.getuid()}:{os.getgid()}", "--hostname", "hina-workspace",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g",
+            *[argument for port in _WORKSPACE_SERVER_PORTS for argument in ("--publish", f"127.0.0.1::{port}")],
+            *workspace_mounts,
+            "--env", "HOME=/workspace", "--env", "TMPDIR=/tmp",
+            "--env", "PYTHONPATH=/workspace/.pylib", "--env", "PYTHONUNBUFFERED=1",
+            "--entrypoint", "/bin/bash", _DOCKER_WORKSPACE_IMAGE,
+            "-lc", "while :; do sleep 3600; done",
+        ]
+        created = _docker_command(docker, *create_args, timeout=30)
+        if created.returncode != 0:
+            return False, name, (created.stderr or created.stdout).strip()[-2000:]
+        started = _docker_command(docker, "start", name, timeout=30)
+        if started.returncode != 0:
+            _docker_command(docker, "rm", "-f", name, timeout=15)
+            return False, name, (started.stderr or started.stdout).strip()[-2000:]
+
+    networks_raw = _docker_command(docker, "inspect", "--format={{json .NetworkSettings.Networks}}", name).stdout.strip()
+    try:
+        networks = json.loads(networks_raw) if networks_raw else {}
+    except json.JSONDecodeError:
+        networks = {}
+    has_bridge = "bridge" in networks
+    if network_policy == "allow" and not has_bridge:
+        connected = _docker_command(docker, "network", "connect", "bridge", name)
+        if connected.returncode != 0 and "already exists" not in connected.stderr.lower():
+            return False, name, connected.stderr.strip()[-2000:]
+    elif network_policy != "allow" and has_bridge:
+        disconnected = _docker_command(docker, "network", "disconnect", "bridge", name)
+        if disconnected.returncode != 0:
+            return False, name, disconnected.stderr.strip()[-2000:]
+    return True, name, ""
+
+
+def manage_workspace_container(action: str = "status") -> dict:
+    """Inspect, destroy, or recreate this chat's persistent Docker environment. Workspace files are kept."""
+    if action not in {"status", "destroy", "recreate"}:
+        return {"ok": False, "error": "action must be status, destroy, or recreate."}
+    root = _workspace_root()
+    docker = shutil.which("docker")
+    if not docker or not _docker_workspace_available():
+        return {"ok": False, "error": "Docker is not available to Hina's server process."}
+    name = _workspace_container_name(root)
+    if action == "status":
+        result = _docker_command(docker, "inspect", "--format={{.State.Running}}", name)
+        return {"ok": True, "container": name, "status": "running" if result.returncode == 0 and result.stdout.strip() == "true" else "stopped" if result.returncode == 0 else "not_created"}
+    removed = _docker_command(docker, "rm", "-f", name, timeout=20)
+    if removed.returncode != 0 and "no such container" not in removed.stderr.lower():
+        return {"ok": False, "container": name, "error": (removed.stderr or removed.stdout).strip()[-2000:]}
+    if action == "destroy":
+        progress("Removed this chat's Docker container; workspace files were kept")
+        return {"ok": True, "container": name, "status": "destroyed", "workspace_files_kept": True}
+    policy = os.environ.get("HINA_SANDBOX_NETWORK_POLICY", "allow").strip().lower()
+    if policy not in {"off", "ask", "allow"}:
+        policy = "off"
+    image_ready, image_error = _ensure_docker_workspace_image(docker, policy == "allow")
+    if not image_ready:
+        return {"ok": False, "container": name, "error": image_error or "The Docker workspace image is not available."}
+    ready, _, error = _ensure_docker_workspace_container(docker, root, policy)
+    if not ready:
+        return {"ok": False, "container": name, "error": error}
+    return {"ok": True, "container": name, "status": "running", "workspace_files_kept": True}
+
+
 def _sync_uploads(root: Path) -> list[str]:
     """Copy only files attached to this conversation, and never replace edits."""
     refs = _session_file_refs()
@@ -268,13 +457,11 @@ def _file_metadata(base: Path, limit: int = 200, exclude_top_level: set[str] | N
     files: list[dict] = []
     if not base.is_dir():
         return files
-    for item in sorted(base.rglob("*")):
+    for item in _iter_files(base, ignore_generated=base.name == "project"):
         try:
             relative = item.relative_to(base)
             if (
-                not item.is_file()
-                or item.is_symlink()
-                or (relative.parts and relative.parts[0] in excluded)
+                (relative.parts and relative.parts[0] in excluded)
                 or ".metadata" in relative.parts
             ):
                 continue
@@ -680,11 +867,11 @@ def reset_workspace(preserve_exports: bool = True) -> dict:
 
 def run_shell(
     command: str,
-    timeout_seconds: int = 30,
+    timeout_seconds: int = 180,
     max_output_chars: int = 4000,
     show_card: bool = True,
 ) -> dict:
-    """Execute a Linux shell command in an isolated Bubblewrap workspace.
+    """Execute a Linux shell command in this chat's isolated persistent workspace.
 
     Batch related inspection, setup, and verification into one call where practical;
     do not probe optional package managers with separate help/version calls. Commands
@@ -702,17 +889,11 @@ def run_shell(
     root = _workspace_root()
     _sync_uploads(root)
     project_root = root / "project"
-    before = {p.relative_to(root).as_posix(): _sha256(p) for p in project_root.rglob("*") if p.is_file() and not p.is_symlink()}
+    before = _project_snapshot(project_root)
 
     sandbox = shutil.which("bwrap")
-    if not sandbox:
-        return {"error": "The sandboxed terminal needs Bubblewrap (bwrap), which is not installed. The command was not run."}
 
-    # Guard against obvious path escapes outside the isolated workspace
-    if re.search(r"(^|\s)(cd\s+/|rm\s+-rf\s+/|\.\./\.\./)", command):
-        return {"error": "Command blocked: stay inside the workspace directory."}
-
-    timeout_seconds = max(1, min(120, int(timeout_seconds)))
+    timeout_seconds = max(1, min(300, int(timeout_seconds)))
     max_output_chars = max(500, min(12000, int(max_output_chars)))
 
     short_label = _redact_sensitive(command.strip().splitlines()[0][:60])
@@ -724,14 +905,6 @@ def run_shell(
     if _NETWORK_COMMAND.search(command) and network_policy in {"off", "ask"}:
         message = "Network access is turned off for this workspace." if network_policy == "off" else "This command needs network access. Approve it in the permission prompt, or change the workspace network policy in Settings."
         return {"ok": False, "error": message, "network_required": True, "network_policy": network_policy}
-    command_args = [
-        sandbox,
-        "--die-with-parent",
-        "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-        "--ro-bind", "/usr", "/usr",
-    ]
-    if network_policy in {"off", "ask"}:
-        command_args.insert(3, "--unshare-net")
     host_paths: list[str] = []
     raw_host_paths = os.environ.get("HINA_HOST_READONLY_PATHS_JSON", "")
     if raw_host_paths:
@@ -741,90 +914,221 @@ def run_shell(
                 host_paths = [str(item) for item in parsed_paths[:10] if isinstance(item, str)]
         except json.JSONDecodeError:
             host_paths = []
-    if host_paths:
-        command_args.extend(["--dir", "/host"])
-        for index, configured in enumerate(host_paths):
-            candidate = Path(configured).expanduser().resolve()
-            if candidate.is_dir() and candidate != Path("/"):
-                command_args.extend(["--ro-bind", str(candidate), f"/host/path-{index + 1}"])
-    for system_path in ("/bin", "/sbin", "/lib", "/lib64", "/etc"):
-        if Path(system_path).exists():
-            command_args.extend(["--ro-bind", system_path, system_path])
-    # /etc/resolv.conf is commonly a symlink into /run/systemd/resolve. We
-    # bind /etc above, but intentionally leave /run private; mount only the
-    # resolved DNS config so network-enabled workspace commands can resolve hosts.
-    try:
-        resolver_config = Path("/etc/resolv.conf").resolve(strict=True)
-        run_dir = Path("/run")
-        if network_policy == "allow" and resolver_config.is_file() and resolver_config.is_relative_to(run_dir):
-            for directory in reversed(resolver_config.parents):
-                if directory == Path("/"):
-                    continue
-                if directory == run_dir or directory.is_relative_to(run_dir):
-                    command_args.extend(["--dir", str(directory)])
-            command_args.extend(["--ro-bind", str(resolver_config), str(resolver_config)])
-    except OSError:
-        pass
-    project_venv = Path.cwd().resolve() / ".venv"
-    venv_path_prefix = "/opt/hina-venv/bin:" if project_venv.is_dir() else ""
-    command_args.extend(["--tmpfs", "/opt"])
-    if project_venv.is_dir():
-        command_args.extend(["--ro-bind", str(project_venv), "/opt/hina-venv"])
-    pylib_dir = root / ".pylib"
-    pylib_dir.mkdir(parents=True, exist_ok=True)
-    command_args.extend([
-        "--dev", "/dev",
-        "--proc", "/proc",
-        "--tmpfs", "/tmp",
-        "--dir", "/workspace",
-        "--bind", str(root), "/workspace",
-        "--ro-bind", str(root / "input_copies"), "/workspace/input_copies",
-        "--ro-bind", str(root / "uploads"), "/workspace/uploads",
-        "--ro-bind", str(root / "meta"), "/workspace/meta",
-        "--ro-bind", str(root / _MANIFEST_NAME), f"/workspace/{_MANIFEST_NAME}",
-        "--chdir", "/workspace/project",
-        "--clearenv",
-        "--setenv", "PATH", f"{venv_path_prefix}/usr/local/bin:/usr/bin:/bin",
-        "--setenv", "HOME", "/workspace",
-        "--setenv", "TMPDIR", "/tmp",
-        "--setenv", "UV_CACHE_DIR", "/tmp/uv-cache",
-        "--setenv", "PYTHONPATH", "/workspace/.pylib",
-        "--setenv", "PYTHONUNBUFFERED", "1",
-    ])
-    if network_policy == "allow":
-        for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"):
-            value = os.environ.get(key)
-            if value:
-                command_args.extend(["--setenv", key, value])
-    command_args.extend(["--", "/bin/bash", "--noprofile", "--norc", "-c", command])
+    docker = shutil.which("docker")
+    use_docker = bool(docker and not host_paths and _docker_workspace_available())
+    if use_docker:
+        image_ready, image_error = _ensure_docker_workspace_image(docker, network_policy == "allow")
+        if not image_ready:
+            use_docker = False
+            if image_error:
+                progress("Docker workspace could not start; using the local isolated shell")
+    container_name = ""
+    if use_docker:
+        container_ready, container_name, container_error = _ensure_docker_workspace_container(docker, root, network_policy)
+        if not container_ready:
+            use_docker = False
+            progress(f"Persistent Docker workspace unavailable; using the local isolated shell · {container_error[:240]}")
+    if not use_docker and not sandbox:
+        return {"error": "No isolated workspace runtime is available. Install Docker or Bubblewrap (bwrap); the command was not run."}
+
+    requested_command = command
+    server_start_requested = bool(re.search(
+        r"\b(?:npm|pnpm|yarn|bun)\s+run\s+(?:dev|start|preview|serve)\b|"
+        r"\b(?:npx\s+)?next\s+(?:dev|start)\b|\b(?:npx\s+)?vite(?:\s+preview)?\b|"
+        r"\buvicorn\s+[\w.]+|\bflask\s+run\b|\bmanage\.py\s+runserver\b|"
+        r"\bhttp-server\b|\bpython(?:3(?:\.\d+)?)?\s+-m\s+http\.server\b",
+        requested_command,
+        re.IGNORECASE,
+    ))
+    auto_detached_server = use_docker and server_start_requested
+    server_log_path = ""
+    if auto_detached_server:
+        server_log_path = f"/workspace/.runtime/server_{time.time_ns()}.log"
+        server_command_body = re.sub(r"(?<![&>])&\s*$", "", requested_command.strip()).rstrip()
+        command = f"nohup /bin/bash --noprofile --norc -lc {shlex.quote(server_command_body)} > {shlex.quote(server_log_path)} 2>&1 < /dev/null & echo HINA_SERVER_PID=$!"
+        progress("Starting the development server in the background so Hina can return its browser link")
+
+    command_args: list[str]
+    runtime_dir = root / ".runtime"
+    runtime_dir.mkdir(mode=0o700, exist_ok=True)
+    remote_pid_marker: Path | None = None
+    if use_docker:
+        command_args = [
+            docker, "exec", "--workdir", "/workspace/project",
+            "--env", "HOME=/workspace", "--env", "TMPDIR=/tmp",
+            "--env", "PYTHONPATH=/workspace/.pylib", "--env", "PYTHONUNBUFFERED=1",
+        ]
+        if network_policy == "allow":
+            for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"):
+                value = os.environ.get(key)
+                if value:
+                    command_args.extend(["--env", f"{key}={value}"])
+        log_name = f"cmd_{time.time_ns()}.log"
+        remote_pid_marker = runtime_dir / f"{log_name}.pid"
+        container_marker = f"/workspace/.runtime/{log_name}.pid"
+        wrapped_command = f"echo $$ > {shlex.quote(container_marker)}; exec /bin/bash --noprofile --norc -c {shlex.quote(command)}"
+        command_args.extend([container_name, "/bin/bash", "-lc", wrapped_command])
+        progress("Running the command in this chat's Docker workspace")
+    else:
+        command_args = [
+            sandbox,
+            "--die-with-parent",
+            "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+            "--ro-bind", "/usr", "/usr",
+        ]
+        if network_policy in {"off", "ask"}:
+            command_args.insert(3, "--unshare-net")
+        if host_paths:
+            command_args.extend(["--dir", "/host"])
+            for index, configured in enumerate(host_paths):
+                candidate = Path(configured).expanduser().resolve()
+                if candidate.is_dir() and candidate != Path("/"):
+                    command_args.extend(["--ro-bind", str(candidate), f"/host/path-{index + 1}"])
+        for system_path in ("/bin", "/sbin", "/lib", "/lib64", "/etc"):
+            if Path(system_path).exists():
+                command_args.extend(["--ro-bind", system_path, system_path])
+        # Mount the resolved DNS file when /etc/resolv.conf points into /run.
+        try:
+            resolver_config = Path("/etc/resolv.conf").resolve(strict=True)
+            run_dir = Path("/run")
+            if network_policy == "allow" and resolver_config.is_file() and resolver_config.is_relative_to(run_dir):
+                for directory in reversed(resolver_config.parents):
+                    if directory == Path("/"):
+                        continue
+                    if directory == run_dir or directory.is_relative_to(run_dir):
+                        command_args.extend(["--dir", str(directory)])
+                command_args.extend(["--ro-bind", str(resolver_config), str(resolver_config)])
+        except OSError:
+            pass
+        project_venv = Path.cwd().resolve() / ".venv"
+        venv_path_prefix = "/opt/hina-venv/bin:" if project_venv.is_dir() else ""
+        command_args.extend(["--tmpfs", "/opt"])
+        if project_venv.is_dir():
+            command_args.extend(["--ro-bind", str(project_venv), "/opt/hina-venv"])
+        pylib_dir = root / ".pylib"
+        pylib_dir.mkdir(parents=True, exist_ok=True)
+        command_args.extend([
+            "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            "--dir", "/workspace", "--bind", str(root), "/workspace",
+            "--ro-bind", str(root / "input_copies"), "/workspace/input_copies",
+            "--ro-bind", str(root / "uploads"), "/workspace/uploads",
+            "--ro-bind", str(root / "meta"), "/workspace/meta",
+            "--ro-bind", str(root / _MANIFEST_NAME), f"/workspace/{_MANIFEST_NAME}",
+            "--chdir", "/workspace/project", "--clearenv",
+            "--setenv", "PATH", f"{venv_path_prefix}/usr/local/bin:/usr/bin:/bin",
+            "--setenv", "HOME", "/workspace", "--setenv", "TMPDIR", "/tmp",
+            "--setenv", "UV_CACHE_DIR", "/tmp/uv-cache",
+            "--setenv", "PYTHONPATH", "/workspace/.pylib", "--setenv", "PYTHONUNBUFFERED", "1",
+        ])
+        if network_policy == "allow":
+            for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"):
+                value = os.environ.get(key)
+                if value:
+                    command_args.extend(["--setenv", key, value])
+        command_args.extend(["--", "/bin/bash", "--noprofile", "--norc", "-c", command])
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": os.environ.get("LANG", "C.UTF-8")}
 
     start = time.perf_counter()
-    stdout_raw = ""
-    stderr_raw = ""
+    safe_command = _redact_sensitive(requested_command)
+    if not use_docker:
+        log_name = f"cmd_{time.time_ns()}.log"
+    log_path = root / "logs" / log_name
+    captured: list[str] = []
+    output_state = {"chars": 0, "lines": 0, "log_chars": 0, "log_truncated": False}
+    max_capture_chars = 1_000_000
+    max_log_chars = 4_000_000
+    timed_out = False
+    process: subprocess.Popen[str] | None = None
+    signal_handler = signal.getsignal(signal.SIGTERM)
+
+    def stop_remote_command() -> None:
+        if not use_docker or not docker or not container_name or not remote_pid_marker:
+            return
+        try:
+            pid = remote_pid_marker.read_text(encoding="utf-8").strip()
+            if pid.isdigit():
+                subprocess.run([docker, "exec", container_name, "/bin/kill", "-TERM", pid], capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def handle_cancel(signum, _frame):
+        stop_remote_command()
+        if process and process.poll() is None:
+            process.terminate()
+        raise SystemExit(128 + signum)
+
     try:
-        proc = subprocess.run(
-            command_args,
-            cwd=str(root),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
+        log_path.write_text(f"$ {safe_command[:400]}\nexit_code=running\nduration_ms=0\n\n", encoding="utf-8")
+        process = subprocess.Popen(command_args, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        signal.signal(signal.SIGTERM, handle_cancel)
+
+        def capture_output() -> None:
+            assert process and process.stdout
+            with log_path.open("a", encoding="utf-8", errors="replace") as log_file:
+                for line in process.stdout:
+                    safe_line = _redact_sensitive(line)
+                    output_state["lines"] += 1
+                    if output_state["chars"] < max_capture_chars:
+                        remaining = max_capture_chars - output_state["chars"]
+                        captured.append(safe_line[:remaining])
+                        output_state["chars"] += min(len(safe_line), remaining)
+                    if output_state["log_chars"] < max_log_chars:
+                        remaining = max_log_chars - output_state["log_chars"]
+                        logged = safe_line[:remaining]
+                        log_file.write(logged)
+                        log_file.flush()
+                        output_state["log_chars"] += len(logged)
+                    elif not output_state["log_truncated"]:
+                        log_file.write("\n… terminal output exceeded the 4 MB per-command log limit …\n")
+                        log_file.flush()
+                        output_state["log_truncated"] = True
+
+        reader = threading.Thread(target=capture_output, daemon=True)
+        reader.start()
+        next_update = 12
+        while process.poll() is None:
+            elapsed = time.perf_counter() - start
+            remaining = timeout_seconds - elapsed
+            if remaining <= 0:
+                timed_out = True
+                stop_remote_command()
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                break
+            try:
+                process.wait(timeout=min(2, remaining))
+            except subprocess.TimeoutExpired:
+                pass
+            elapsed = time.perf_counter() - start
+            if elapsed >= next_update and process.poll() is None:
+                progress(f"Still running · {int(elapsed)}s · {output_state['lines']} log lines captured")
+                next_update = int(elapsed) + 12
+        reader.join(timeout=5)
+        exit_code = -1 if timed_out else int(process.returncode or 0)
         duration_ms = round((time.perf_counter() - start) * 1000, 1)
-        exit_code = proc.returncode
-        stdout_raw = proc.stdout
-        stderr_raw = proc.stderr
-        combined = stdout_raw
-        if stderr_raw:
-            combined += ("\n--- STDERR ---\n" if combined else "") + stderr_raw
-    except subprocess.TimeoutExpired as exc:
+        if timed_out:
+            captured.append(f"\nTimeoutExpired: Command exceeded {timeout_seconds}s.")
+        combined = "".join(captured)
+        if output_state["chars"] >= max_capture_chars:
+            combined += "\n… terminal output shortened; full command log is available …"
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(f"\n[HINA_RESULT] exit_code={exit_code} duration_ms={duration_ms}\n")
+    except (OSError, subprocess.SubprocessError) as exc:
         duration_ms = round((time.perf_counter() - start) * 1000, 1)
-        exit_code = -1
-        out_part = exc.stdout if isinstance(exc.stdout, str) else ""
-        stdout_raw = out_part
-        stderr_raw = ""
-        combined = f"{out_part}\nTimeoutExpired: Command exceeded {timeout_seconds}s."
+        exit_code = 127
+        combined = f"Could not run the workspace command: {exc}"
+        output_state["lines"] = 1
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(f"{combined}\n[HINA_RESULT] exit_code={exit_code} duration_ms={duration_ms}\n")
+    finally:
+        signal.signal(signal.SIGTERM, signal_handler)
+        if remote_pid_marker:
+            remote_pid_marker.unlink(missing_ok=True)
+    stdout_raw = combined
+    stderr_raw = ""
 
     combined = _redact_sensitive(combined)
     if re.search(r"\b(?:EAI_AGAIN|ENOTFOUND|Temporary failure in name resolution|getaddrinfo)\b", combined, re.IGNORECASE):
@@ -833,6 +1137,59 @@ def run_shell(
         else:
             diagnostic = f"Workspace network diagnostic: DNS resolution failed while the network policy is {network_policy}. If this operation needs network access, approve its network request or change the workspace network policy in Settings."
         combined += f"\n\n{diagnostic}"
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(f"\n{diagnostic}\n")
+    server_urls: list[dict[str, int | str]] = []
+    server_startup_error = ""
+    server_command = use_docker and exit_code == 0 and server_start_requested
+    if server_command and docker and container_name:
+        reported_ports = {
+            int(match.group(1))
+            for match in re.finditer(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|[\d.]+):(\d{1,5})", combined)
+            if 1 <= int(match.group(1)) <= 65535
+        }
+        candidate_ports = sorted(set(_WORKSPACE_SERVER_PORTS) | reported_ports)
+        probe = "for p in " + " ".join(str(port) for port in candidate_ports) + "; do (echo >/dev/tcp/127.0.0.1/$p) >/dev/null 2>&1 && echo $p; done"
+        open_ports: list[int] = []
+        for second in range(12):
+            checked = _docker_command(docker, "exec", container_name, "/bin/bash", "-lc", probe, timeout=5)
+            if checked.returncode == 0:
+                try:
+                    open_ports = [int(line) for line in checked.stdout.splitlines() if line.strip().isdigit()]
+                except ValueError:
+                    open_ports = []
+            if open_ports:
+                break
+            if second in {3, 7}:
+                progress("Waiting for the development server to open its port")
+            time.sleep(1)
+        for container_port in open_ports:
+            host_port = _published_host_port(docker, container_name, container_port)
+            if host_port:
+                server_urls.append({"container_port": container_port, "host_port": host_port, "url": f"http://127.0.0.1:{host_port}"})
+        if server_urls:
+            server_message = "Workspace server available from your browser: " + ", ".join(str(server["url"]) for server in server_urls)
+            server_message += "\nThe server is running in Docker; open the localhost URL on this computer."
+            if server_log_path:
+                startup_log = _docker_command(docker, "exec", container_name, "/bin/bash", "-lc", f"tail -n 20 {shlex.quote(server_log_path)}", timeout=5)
+                if startup_log.stdout.strip():
+                    server_message += "\n\nServer startup output:\n" + startup_log.stdout.strip()[-3000:]
+            combined += "\n\n" + server_message
+            with log_path.open("a", encoding="utf-8") as log_file:
+                log_file.write(f"\n{server_message}\n")
+        else:
+            if open_ports:
+                server_startup_error = f"Server listens inside Docker on port(s) {', '.join(map(str, open_ports))}, but Docker did not provide a host port mapping. No browser URL is verified."
+            else:
+                server_startup_error = "No listening development-server port was verified inside Docker. Check the startup log before reporting a URL."
+            server_message = server_startup_error + " Do not guess localhost ports or suggest a fallback port."
+            if server_log_path:
+                startup_log = _docker_command(docker, "exec", container_name, "/bin/bash", "-lc", f"tail -n 30 {shlex.quote(server_log_path)}", timeout=5)
+                if startup_log.stdout.strip():
+                    server_message += "\n\nServer startup output:\n" + startup_log.stdout.strip()[-3000:]
+            combined += "\n\n" + server_message
+            with log_path.open("a", encoding="utf-8") as log_file:
+                log_file.write(f"\n{server_message}\n")
     stderr_preview = _redact_sensitive(stderr_raw)
     if len(stderr_preview) > 4000:
         stderr_preview = stderr_preview[:2000] + "\n... stderr truncated ...\n" + stderr_preview[-1900:]
@@ -842,7 +1199,7 @@ def run_shell(
     if len(stdout_preview) > max_output_chars:
         half = max_output_chars // 2
         stdout_preview = stdout_preview[:half] + "\n... stdout preview truncated ...\n" + stdout_preview[-half:]
-    total_lines = len(combined.splitlines())
+    total_lines = max(output_state["lines"], len(combined.splitlines()))
     if total_lines > 80:
         lines = combined.splitlines()
         combined_trimmed = "\n".join(lines[:40] + [f"... [{total_lines - 80} lines omitted; full output is in logs] ..."] + lines[-40:])
@@ -855,28 +1212,26 @@ def run_shell(
     else:
         combined_trimmed = combined
         truncated = False
-
-    sequence = time.time_ns()
-    log_name = f"cmd_{sequence}.log"
-    safe_command = _redact_sensitive(command)
-    (root / "logs" / log_name).write_text(
-        f"$ {safe_command[:400]}\nexit_code={exit_code}\nduration_ms={duration_ms}\n\n{combined}",
-        encoding="utf-8",
-    )
-    after = {p.relative_to(root).as_posix(): _sha256(p) for p in project_root.rglob("*") if p.is_file() and not p.is_symlink()}
+    truncated = truncated or output_state["log_truncated"] or output_state["chars"] >= max_capture_chars
+    after = _project_snapshot(project_root)
     changed_files = sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))
+    changed_file_count = len(changed_files)
+    changed_files = changed_files[:100]
     repaired = _ensure_skeleton(root)
     if repaired:
         progress("Workspace recovery rebuilt missing folders and restored available input copies: " + ", ".join(repaired[:8]))
-        after = {p.relative_to(root).as_posix(): _sha256(p) for p in project_root.rglob("*") if p.is_file() and not p.is_symlink()}
+        after = _project_snapshot(project_root)
         changed_files = sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))
+        changed_file_count = len(changed_files)
+        changed_files = changed_files[:100]
     _refresh_manifest(root)
 
     if show_card:
         terminal_card(safe_command[:400], exit_code, duration_ms, stdout_preview, stderr_preview=stderr_preview, truncated=truncated, total_lines=total_lines, log_path=f"logs/{log_name}", changed_files=changed_files)
 
     return {
-        "ok": exit_code == 0,
+        "ok": exit_code == 0 and not server_startup_error,
+        **({"error": server_startup_error} if server_startup_error else {}),
         "exit_code": exit_code,
         "duration_ms": duration_ms,
         "truncated": truncated,
@@ -886,9 +1241,12 @@ def run_shell(
         "stderr_preview": stderr_preview,
         "log_path": f"logs/{log_name}",
         "changed_files": changed_files,
+        "changed_file_count": changed_file_count,
+        "changed_files_truncated": changed_file_count > len(changed_files),
         "output": combined_trimmed,
-        "sandbox": "bubblewrap",
+        "sandbox": "docker" if use_docker else "bubblewrap",
         "workspace": "/workspace",
+        "servers": server_urls,
     }
 
 

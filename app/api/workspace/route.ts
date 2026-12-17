@@ -1,4 +1,6 @@
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
@@ -13,6 +15,14 @@ const within = (root: string, target: string) => {
   const relative = path.relative(root, target);
   return Boolean(relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
+const generatedProjectDirs = new Set(["node_modules", ".next", ".git", ".turbo", "dist", "build", "out", "coverage", ".cache", ".venv", "venv"]);
+const workspaceContainerName = (root: string) => `hina-workspace-${createHash("sha256").update(root).digest("hex").slice(0, 20)}`;
+function dockerStatus(root: string) {
+  const docker = spawnSync("docker", ["inspect", "--format={{.State.Running}}", workspaceContainerName(root)], { encoding: "utf8", timeout: 1500 });
+  if (docker.error?.message.includes("ENOENT")) return "unavailable";
+  if (docker.status === 0) return docker.stdout.trim() === "true" ? "running" : "stopped";
+  return "not_created";
+}
 
 async function safeFilePath(base: string, target: string) {
   if (!within(base, target)) return null;
@@ -89,18 +99,61 @@ export async function GET(request: Request) {
   const sessionId = query.get("conversationId") ?? "";
   const root = await workspaceRoot(user.id, sessionId);
   if (!root) return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
-  let manifest: { files?: Record<string, Record<string, unknown>> } = {};
-  const safeManifest = await safeFilePath(root, path.join(root, ".hina_manifest.json"));
-  try { if (safeManifest) manifest = JSON.parse(await readFile(safeManifest.path, "utf8")) as typeof manifest; } catch { /* Older sessions may not have a manifest yet. */ }
+  const logsOnly = query.get("logsOnly") === "1";
   const filePath = query.get("path");
   const logPath = query.get("log");
+  let manifest: { files?: Record<string, Record<string, unknown>> } = {};
+  if (!logsOnly && !logPath) {
+    const safeManifest = await safeFilePath(root, path.join(root, ".hina_manifest.json"));
+    try { if (safeManifest) manifest = JSON.parse(await readFile(safeManifest.path, "utf8")) as typeof manifest; } catch { /* Older sessions may not have a manifest yet. */ }
+  }
+  if (manifest.files) {
+    for (const relative of Object.keys(manifest.files)) {
+      if (relative.startsWith("project/") && relative.split("/").slice(1).some((part) => generatedProjectDirs.has(part))) delete manifest.files[relative];
+    }
+  }
   if (logPath) {
     if (!safeRelative(logPath) || logPath.startsWith("../")) return NextResponse.json({ error: "Invalid log path." }, { status: 400 });
     const target = path.resolve(root, "logs", logPath);
     if (!within(path.join(root, "logs"), target)) return NextResponse.json({ error: "Invalid log path." }, { status: 400 });
     const safeFile = await safeFilePath(path.join(root, "logs"), target);
-    if (!safeFile || safeFile.info.size > 250_000) return NextResponse.json({ error: "Log not found or too large." }, { status: 404 });
+    if (!safeFile || safeFile.info.size > 4_000_000) return NextResponse.json({ error: "Log not found or too large." }, { status: 404 });
     return NextResponse.json({ path: logPath, content: await readFile(safeFile.path, "utf8") }, { headers: { "Cache-Control": "private, no-store" } });
+  }
+  if (logsOnly) {
+    const logsDirectory = path.join(root, "logs");
+    const logFiles = (await readdir(logsDirectory, { withFileTypes: true }).catch(() => []))
+      .filter((entry) => entry.isFile() && !entry.isSymbolicLink())
+      .map((entry) => entry.name);
+    const newestLogs = (await Promise.all(logFiles.map(async (name) => {
+      const safe = await safeFilePath(logsDirectory, path.join(logsDirectory, name));
+      return safe ? { name, updatedAt: safe.info.mtime.toISOString() } : null;
+    }))).filter((entry): entry is { name: string; updatedAt: string } => Boolean(entry))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 20);
+    const logEntries = newestLogs.map(async (entry) => {
+        const safe = await safeFilePath(logsDirectory, path.join(logsDirectory, entry.name));
+        if (!safe) return null;
+        const content = await readFile(safe.path, "utf8").catch(() => "");
+        const lines = content.split("\n");
+        const exitLine = lines.find((line) => line.startsWith("[HINA_RESULT] exit_code="));
+        const exitCodeRaw = exitLine?.match(/exit_code=(-?\d+)/)?.[1] ?? lines.find((line) => line.startsWith("exit_code="))?.slice(10);
+        const durationRaw = exitLine?.match(/duration_ms=(\d+)/)?.[1] ?? lines.find((line) => line.startsWith("duration_ms="))?.slice(12);
+        const bodyStart = content.indexOf("\n\n");
+        const output = (bodyStart >= 0 ? content.slice(bodyStart + 2) : "").replace(/\n?\[HINA_RESULT\][\s\S]*$/, "").trim();
+        const info = await stat(safe.path).catch(() => null);
+        return {
+          path: entry.name,
+          command: (lines[0] ?? "").replace(/^\$\s?/, ""),
+          exitCode: exitCodeRaw && /^-?\d+$/.test(exitCodeRaw) ? Number(exitCodeRaw) : null,
+          durationMs: durationRaw && /^\d+$/.test(durationRaw) ? Number(durationRaw) : null,
+          output: output.length > 500 ? `${output.slice(0, 500)}…` : output || "(no output)",
+          truncated: output.length > 500,
+          updatedAt: info?.mtime.toISOString() ?? new Date().toISOString(),
+        };
+      });
+    const recentLogs = (await Promise.all(logEntries)).filter((item): item is NonNullable<typeof item> => Boolean(item))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return NextResponse.json({ recentLogs, containerStatus: dockerStatus(root) }, { headers: { "Cache-Control": "private, no-store" } });
   }
   if (filePath) {
     if (!safeRelative(filePath)) return NextResponse.json({ error: "Invalid workspace path." }, { status: 400 });
@@ -134,6 +187,7 @@ export async function GET(request: Request) {
       try { entries = await readdir(directory, { withFileTypes: true }); } catch { return; }
       for (const entry of entries) {
         if (entry.isSymbolicLink()) continue;
+        if (folder === "project" && entry.isDirectory() && generatedProjectDirs.has(entry.name)) continue;
         const target = path.join(directory, entry.name);
         if (entry.isDirectory()) await walk(target);
         else if (entry.isFile() && result.length < 1000) {
@@ -145,31 +199,7 @@ export async function GET(request: Request) {
     await walk(base);
     return [folder, result.sort((a, b) => a.path.localeCompare(b.path))] as const;
   })));
-  const recentLogs = await Promise.all((trees.logs as Array<{ path: string; updatedAt: string }>)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 20)
-    .map(async (entry) => {
-      const safe = await safeFilePath(path.join(root, "logs"), path.join(root, "logs", entry.path));
-      if (!safe || safe.info.size > 250_000) return { path: entry.path, updatedAt: entry.updatedAt, command: "", exitCode: null, durationMs: null, output: "Log unavailable.", truncated: false };
-      const content = await readFile(safe.path, "utf8");
-      const lines = content.split("\n");
-      const command = (lines[0] ?? "").replace(/^\$\s?/, "");
-      const exitCode = Number((lines.find((line) => line.startsWith("exit_code=")) ?? "").slice("exit_code=".length));
-      const durationMs = Number((lines.find((line) => line.startsWith("duration_ms=")) ?? "").slice("duration_ms=".length));
-      const bodyStart = content.indexOf("\n\n");
-      const fullOutput = bodyStart >= 0 ? content.slice(bodyStart + 2).trim() : "(no output)";
-      const limit = 8_000;
-      return {
-        path: entry.path,
-        updatedAt: entry.updatedAt,
-        command,
-        exitCode: Number.isFinite(exitCode) ? exitCode : null,
-        durationMs: Number.isFinite(durationMs) ? durationMs : null,
-        output: fullOutput.length > limit ? `${fullOutput.slice(0, limit)}\n… output shortened` : fullOutput,
-        truncated: fullOutput.length > limit,
-      };
-    }));
-  return NextResponse.json({ conversationId: sessionId, manifest, trees, recentLogs }, { headers: { "Cache-Control": "private, no-store" } });
+  return NextResponse.json({ conversationId: sessionId, manifest, trees, containerStatus: dockerStatus(root) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 export async function POST(request: Request) {
@@ -182,6 +212,12 @@ export async function POST(request: Request) {
   if (typeof input.conversationId !== "string") return NextResponse.json({ error: "Invalid workspace action" }, { status: 400 });
   const root = await workspaceRoot(user.id, input.conversationId);
   if (!root) return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
+  if (input.action === "destroy-container" || input.action === "recreate-container") {
+    const result = spawnSync("docker", ["rm", "-f", workspaceContainerName(root)], { encoding: "utf8", timeout: 15_000 });
+    if (result.error?.message.includes("ENOENT")) return NextResponse.json({ error: "Docker is not available on the server." }, { status: 503 });
+    if (result.status !== 0 && !`${result.stderr}${result.stdout}`.toLowerCase().includes("no such container")) return NextResponse.json({ error: (result.stderr || result.stdout || "Could not remove the container.").slice(0, 1000) }, { status: 500 });
+    return NextResponse.json({ ok: true, status: input.action === "destroy-container" ? "destroyed" : "recreated_on_next_command", workspaceFilesKept: true });
+  }
   if (input.action === "rebuild") {
     for (const name of ["input_copies", "project", "exports", "logs", ".pylib", "meta", "uploads"]) {
       const target = path.join(root, name);

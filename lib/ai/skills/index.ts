@@ -425,7 +425,12 @@ export async function runSkillFunction(
       shell: false,
       detached: process.platform !== "win32",
     });
-    const abortSkill = () => killSkillProcess(child);
+    let abortKillTimer: ReturnType<typeof setTimeout> | undefined;
+    const abortSkill = () => {
+      killSkillProcess(child, "SIGTERM");
+      abortKillTimer = setTimeout(() => killSkillProcess(child), 1_500);
+      abortKillTimer.unref();
+    };
     signal?.addEventListener("abort", abortSkill, { once: true });
     if (signal?.aborted) abortSkill();
     const activeRun: ActiveSkillRun = { ownerId: interactionOwnerId, child, pending: new Set() };
@@ -437,14 +442,14 @@ export async function runSkillFunction(
     let timedOut = false;
     let oversized = false;
     const skillArguments = args && typeof args === "object" && !Array.isArray(args) ? args as Record<string, unknown> : {};
-    const requestedShellTimeout = Number(skillArguments.timeout_seconds ?? 30);
-    const shellTimeoutSeconds = Number.isFinite(requestedShellTimeout) ? Math.max(1, Math.min(120, Math.trunc(requestedShellTimeout))) : 30;
+    const requestedShellTimeout = Number(skillArguments.timeout_seconds ?? 180);
+    const shellTimeoutSeconds = Number.isFinite(requestedShellTimeout) ? Math.max(1, Math.min(300, Math.trunc(requestedShellTimeout))) : 180;
     const baseTimeoutMs = skillId === "player" && functionName === "play_video"
       ? 20_000
       : skillId === "youtube-learn"
         ? 300_000
       : skillId === "manage-files" && functionName === "run_shell"
-        ? shellTimeoutSeconds * 1_000 + 5_000
+        ? shellTimeoutSeconds * 1_000 + 245_000
         : skillId === "manage-files"
           ? 30_000
           : 10_000;
@@ -498,12 +503,14 @@ export async function runSkillFunction(
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
     child.on("error", (error) => {
       if (timer) clearTimeout(timer);
+      if (abortKillTimer) clearTimeout(abortKillTimer);
       signal?.removeEventListener("abort", abortSkill);
       interactiveRuns.delete(runId);
       resolve(JSON.stringify({ ok: false, error: `Could not start the Python skill bridge: ${error.message}` }));
     });
     child.on("close", (code) => {
       if (timer) clearTimeout(timer);
+      if (abortKillTimer) clearTimeout(abortKillTimer);
       signal?.removeEventListener("abort", abortSkill);
       interactiveRuns.delete(runId);
       if (outputBuffer) consumeLine(outputBuffer);

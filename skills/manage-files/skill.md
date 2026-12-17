@@ -8,6 +8,7 @@ functions:
   - remove_input_file
   - export_file
   - run_shell
+  - manage_workspace_container
   - inspect_code_slice
   - preview_workspace_html
   - package_and_download
@@ -23,7 +24,7 @@ functions:
 
 Each conversation has a persistent working folder under `sessions/<conversation-id>/` inside the private manage-files output folder. The workspace creates `input_copies/`, `project/`, `exports/`, `logs/`, and `.pylib/`; uploads are retained in `uploads/` for compatibility and snapshotted before editing. Work on copies in `project/`, keep originals immutable, and export only finished results.
 
-The exact tool name for the terminal is `skill_manage_files_run_shell`; it runs in Bubblewrap with this chat's session as `/workspace`, starts in `/workspace/project`, and mounts `input_copies/`, `uploads/`, `meta/`, and the manifest read-only. It also has read-only system runtime directories, a temporary `/tmp`, and `--clearenv`. Network access follows the configured policy; host folders are mounted read-only only when configured and approved. Session work remains available across turns in the same conversation.
+The exact tool name for the terminal is `skill_manage_files_run_shell`; it runs in one persistent Docker container for this chat when the Docker daemon is available, with Bubblewrap as fallback. It starts in `/workspace/project`, keeps this chat's workspace mounted writable across commands and server restarts, and mounts `input_copies/`, `uploads/`, `meta/`, and the manifest read-only. Network access follows the configured policy; configured host folders are read-only and require approval, and host-reading commands use the isolated fallback. Common development ports are published on localhost with dynamically assigned host ports and stay mapped for the life of the container. Recognized development-server commands are detached automatically, their output is saved to `.runtime/`, and the terminal returns verified host URLs in its `servers` field. Never infer a host URL from a server's container-local `localhost` output or invent a fallback port. The container stays until `manage_workspace_container(action="destroy")` or `action="recreate"` is requested; recreating keeps workspace files.
 
 Use your judgment about input cleanup: once a task is complete and the current session copy is verified, call `remove_input_file(file_id=...)` to clear the temporary original and reduce input-folder clutter. Keep the session copy for follow-up requests, and do not remove the original while processing is still underway, if preservation fails, or if the user asks to keep it. When edits are ready for the user, call `export_file(rel_path=..., filename=..., title=...)` to copy the current session version into `exports/` and show a download card. Never claim a file was removed or exported unless the function succeeds.
 
@@ -63,9 +64,15 @@ Export changed project files individually, or package the project as a ZIP. ZIP 
 
 Restore the required directory skeleton and recover missing project copies from immutable input copies. A destructive reset that discards inputs is blocked unless the permission gate explicitly enables it.
 
+## Function: manage_workspace_container
+
+Inspect, destroy, or recreate this chat's persistent Docker environment. Destroying or recreating the container keeps the mounted workspace files. Use `action="recreate"` only when the environment itself needs a fresh start.
+
 ## Strict Token-Efficiency Discipline
 
-Use the exact tool name and generated parameter schema shown in Hina's tool list. For example, call `skill_manage_files_run_shell` with `command`, optionally `timeout_seconds`, `max_output_chars`, and `show_card`; do not call a bare `run_shell` tool or guess arguments. The shell is a real Bash environment inside the per-chat workspace sandbox, not a Docker container. If a package or command is missing, inspect the error, install or configure it inside the workspace when possible, and retry with a focused command.
+Keep command output concise in chat; the full output is saved in the clickable Terminal log. If a task is interrupted, resume from existing files and logs instead of repeating completed commands.
+
+Use the exact tool name and generated parameter schema shown in Hina's tool list. For example, call `skill_manage_files_run_shell` with `command`, optionally `timeout_seconds`, `max_output_chars`, and `show_card`; do not call a bare `run_shell` tool or guess arguments. The shell is a real Bash environment inside the per-chat Docker container when available, with Bubblewrap as fallback. If a package or command is missing, inspect the error, install or configure it inside the workspace when possible, and retry with a focused command.
 1. **Never Dump Full Files:** Even if a file is 10,000 lines long, **never** run `cat big_file.py` without slicing.
    - Start with `list_files(location="session")` for the current chat's files, or use `workspace_overview()` for the workspace and runtime summary. `list_files` reports metadata only; it never loads file bodies.
    - Use `inspect_code_slice(rel_path="path/to/file", start_line=1, end_line=60)` or `inspect_code_slice(rel_path="path/to/file", grep_pattern="def target_fn")` to read only the exact window you need.

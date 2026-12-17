@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, RotateCcw, Search, Sparkles, User } from "lucide-react";
+import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Search, Sparkles, User } from "lucide-react";
 import { RichMessageContent } from "./RichMessageContent";
 import { CHAT_MODES, Message, SkillGuiArtifact } from "./types";
 import type { ChatSettings } from "@/interface";
@@ -17,6 +17,7 @@ interface MessageBubbleProps {
   conversationId?: string;
   isStreaming?: boolean;
   onRegenerate?: () => void;
+  onContinue?: () => void;
   onEdit?: (messageId: string, nextContent: string) => void;
   settings: ChatSettings;
   userPrompt?: string;
@@ -61,6 +62,7 @@ export function MessageBubble({
   conversationId,
   isStreaming = false,
   onRegenerate,
+  onContinue,
   onEdit,
   settings,
   userPrompt,
@@ -355,6 +357,11 @@ export function MessageBubble({
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>Regenerate</span>
+              </button>
+            )}
+            {onContinue && (
+              <button type="button" onClick={onContinue} className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500">
+                <Play className="h-3.5 w-3.5" /><span>Continue</span>
               </button>
             )}
           </div>

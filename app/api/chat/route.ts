@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { generateAIResponse } from "@/lib/ai/brain";
 import { getSessionUser } from "@/lib/auth/session";
-import { appendConversationMessage, getChessGameState, getConversationMessages, getConversationSession, getPlayerHistoryMap, listConversations, saveChessGameState } from "@/lib/ai/memory";
+import { appendConversationMessage, getAgentTaskState, getChessGameState, getConversationMessages, getConversationSession, getPlayerHistoryMap, listConversations, saveChessGameState, setAgentTaskState } from "@/lib/ai/memory";
 import { getVisionFeedbackProfile, getVisionSearchesForMessage, visionResultsForChat } from "@/lib/ai/vision/store";
 import { getSkillRegistry } from "@/lib/ai/skills";
 import { choosePersistentStockfishMove } from "@/lib/ai/chess-engine";
@@ -50,6 +50,7 @@ export async function GET() {
       title: conversation.title,
       mode: conversation.mode,
       modeIsolated: conversation.mode_isolated === 1,
+      taskState: getAgentTaskState(user.id, conversation.id),
       updatedAt: conversation.updated_at,
       chessState: chessState ? { kind: "chess_board" as const, ...chessState } : undefined,
       messages: getConversationMessages(user.id, conversation.id).map((message) => {
@@ -257,12 +258,35 @@ export async function POST(request: Request) {
     const encoder = new TextEncoder();
     let cancelled = false;
     const generationController = new AbortController();
+    const pausedMessage = "Hina paused before confirming this task was complete. Your workspace and command logs are saved. Choose Continue to resume from the current files.";
+    const recordInterrupted = (detail: string) => {
+      try {
+        setAgentTaskState(user.id, conversationId, "interrupted", detail.slice(0, 500));
+        const messages = getConversationMessages(user.id, conversationId);
+        const latest = messages[messages.length - 1];
+        if (latest?.role !== "assistant" || !latest.content.startsWith("Hina paused before confirming")) {
+          appendConversationMessage({ userId: user.id, sessionId: conversationId, role: "assistant", content: pausedMessage, title, mode });
+        }
+      } catch { /* A request can stop before its first user message is saved. */ }
+    };
     const abortGeneration = () => generationController.abort(request.signal.reason);
     if (request.signal.aborted) abortGeneration();
     else request.signal.addEventListener("abort", abortGeneration, { once: true });
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
+        const heartbeat = setInterval(() => {
+          try {
+            const current = getAgentTaskState(user.id, conversationId);
+            if (current && (current.status === "running" || current.status === "working")) {
+              setAgentTaskState(user.id, conversationId, current.status, current.detail ?? "Hina is working");
+            }
+          } catch { /* A transient database issue should not stop the response stream. */ }
+        }, 15_000);
+        heartbeat.unref?.();
         const send = (event: unknown) => {
+          if (event && typeof event === "object" && "type" in event && event.type === "tool_start") {
+            try { setAgentTaskState(user.id, conversationId, "working", "Hina is using tools"); } catch { /* The user message may not be stored yet. */ }
+          }
           if (event && typeof event === "object" && "type" in event && event.type === "skill_artifact" && "artifact" in event) {
             const artifact = event.artifact as Record<string, unknown>;
             if (artifact.kind === "chess_board" && typeof artifact.gameId === "string" && typeof artifact.fen === "string") {
@@ -280,19 +304,33 @@ export async function POST(request: Request) {
           if (!cancelled && !generationController.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
         };
         void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, signal: generationController.signal, onEvent: send })
-          .then((response) => send({ type: "done", response }))
+          .then((response) => {
+            const taskState = getAgentTaskState(user.id, conversationId);
+            if (taskState?.status === "working") {
+              setAgentTaskState(user.id, conversationId, "interrupted", "Hina returned without marking the tool task complete.");
+              send({ type: "task_state", status: "interrupted", detail: "Hina returned without marking the tool task complete." });
+            } else if (taskState?.status !== "completed") {
+              setAgentTaskState(user.id, conversationId, "completed", "Response finished.");
+              send({ type: "task_state", status: "completed", detail: "Response finished." });
+            }
+            send({ type: "done", response });
+          })
           .catch((error) => {
             if (generationController.signal.aborted) return;
+            recordInterrupted(error instanceof Error ? error.message : "Generation stopped before completion.");
+            send({ type: "task_state", status: "interrupted", detail: "Workspace and command logs are saved. Continue to resume." });
             send({ type: "error", error: publicChatError(error) });
             console.error("Chat response generation failed.", error);
           })
           .finally(() => {
+            clearInterval(heartbeat);
             if (!cancelled) controller.close();
             request.signal.removeEventListener("abort", abortGeneration);
           });
       },
       cancel() {
         cancelled = true;
+        recordInterrupted("The response stream was stopped before Hina marked the task complete.");
         generationController.abort(new Error("The client stopped generation."));
         request.signal.removeEventListener("abort", abortGeneration);
       },

@@ -13,6 +13,8 @@ export interface LongTermMemory {
 }
 
 export type MemoryMode = "rp" | "coding" | "agentic" | "live" | "chess";
+export type AgentTaskStatus = "running" | "working" | "completed" | "interrupted";
+export interface AgentTaskState { status: AgentTaskStatus; updatedAt: string; detail?: string }
 
 const SOURCE_HEADER_RE = /^\s*(?:#{1,6}\s*)?(?:sources?|references?|citations?|artifacts?(?:\s*&\s*media)?|search results?|related images?|images? for|videos? for|links?)\s*[:：[(]?\s*$/i;
 const TOOL_NOISE_RE = /^\s*(?:HINA_GUI_EVENT\b|(?:using|opening|searching|fetching)\s+(?:the\s+)?(?:web|image|video|skill)\b|search failed\b|tool (?:call|result)\b|\[tool\b)/i;
@@ -117,6 +119,15 @@ function getDatabase() {
     );
     CREATE INDEX IF NOT EXISTS chat_messages_history_idx
       ON chat_messages(user_id, session_id, id DESC);
+    CREATE TABLE IF NOT EXISTS agent_task_states (
+      user_id INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('running', 'working', 'completed', 'interrupted')),
+      detail TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, session_id),
+      FOREIGN KEY (user_id, session_id) REFERENCES chat_sessions(user_id, id) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS chess_game_states (
       user_id INTEGER NOT NULL,
       session_id TEXT NOT NULL,
@@ -403,6 +414,41 @@ export function listConversations(userId: number) {
 export function getConversationSession(userId: number, sessionId: string) {
   return getDatabase().prepare("SELECT id, mode, mode_isolated FROM chat_sessions WHERE user_id = ? AND id = ?")
     .get(userId, sessionId) as { id: string; mode: string; mode_isolated: number } | undefined;
+}
+
+function ensureAgentTaskStatesTable() {
+  const db = getDatabase();
+  // Dev hot reload can keep the SQLite connection alive across module changes,
+  // so the original getDatabase() initializer may have run before this table existed.
+  db.exec(`CREATE TABLE IF NOT EXISTS agent_task_states (
+    user_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('running', 'working', 'completed', 'interrupted')),
+    detail TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, session_id),
+    FOREIGN KEY (user_id, session_id) REFERENCES chat_sessions(user_id, id) ON DELETE CASCADE
+  )`);
+  return db;
+}
+
+export function setAgentTaskState(userId: number, sessionId: string, status: AgentTaskStatus, detail = "") {
+  ensureAgentTaskStatesTable().prepare(`INSERT INTO agent_task_states (user_id, session_id, status, detail, updated_at)
+    VALUES (?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(user_id, session_id) DO UPDATE SET status = excluded.status, detail = excluded.detail, updated_at = datetime('now')`)
+    .run(userId, sessionId, status, detail.slice(0, 500));
+}
+
+export function getAgentTaskState(userId: number, sessionId: string): AgentTaskState | undefined {
+  const row = ensureAgentTaskStatesTable().prepare(`SELECT status, detail, updated_at FROM agent_task_states WHERE user_id = ? AND session_id = ?`)
+    .get(userId, sessionId) as { status: AgentTaskStatus; detail: string; updated_at: string } | undefined;
+  if (!row) return undefined;
+  const updatedAt = new Date(`${row.updated_at.replace(" ", "T")}Z`);
+  if (["running", "working"].includes(row.status) && Date.now() - updatedAt.getTime() > 45_000) {
+    setAgentTaskState(userId, sessionId, "interrupted", "Hina stopped before marking this task complete.");
+    return { status: "interrupted", updatedAt: new Date().toISOString(), detail: "Hina stopped before marking this task complete." };
+  }
+  return { status: row.status, updatedAt: updatedAt.toISOString(), ...(row.detail ? { detail: row.detail } : {}) };
 }
 
 export function saveChessGameState(userId: number, sessionId: string, state: ChessStoredState) {

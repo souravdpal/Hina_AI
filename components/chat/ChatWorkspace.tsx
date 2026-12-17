@@ -511,6 +511,13 @@ export function ChatWorkspace() {
   };
 
   const applyAgentEvent = (sessionId: string, messageId: string, event: ChatStreamEvent) => {
+    if (event.type === "task_state") {
+      setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
+        ...session,
+        taskState: { status: event.status, updatedAt: new Date().toISOString(), detail: event.detail },
+      }));
+      return;
+    }
     if (event.type === "permission_request") {
       setSessions((prev) => prev.map((session) => session.id !== sessionId ? session : {
         ...session,
@@ -671,6 +678,7 @@ export function ChatWorkspace() {
           ...session,
           mode: session.mode,
           modeIsolated: true,
+          taskState: { status: "running", updatedAt: new Date().toISOString(), detail: "Hina is working" },
           title: conversationTitle,
           updatedAt: "Just now",
           messages: [...session.messages, userMessage, placeholderMessage],
@@ -713,6 +721,7 @@ export function ChatWorkspace() {
       if (requestController.signal.aborted) {
         setSessions((prev) => prev.map((session) => session.id !== targetSessionId ? session : {
           ...session,
+          taskState: { status: "interrupted", updatedAt: new Date().toISOString(), detail: "Stopped. Continue to resume from saved workspace files." },
           messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, content: "Stopped by you.", activityStatus: undefined } : message),
         }));
         return;
@@ -721,7 +730,7 @@ export function ChatWorkspace() {
       setSessions((prev) =>
         prev.map((session) =>
           session.id === targetSessionId
-            ? { ...session, messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, content: errText, activityStatus: undefined } : message) }
+            ? { ...session, taskState: { status: "interrupted", updatedAt: new Date().toISOString(), detail: errText }, messages: session.messages.map((message) => message.id === assistantMsgId ? { ...message, content: errText, activityStatus: undefined } : message) }
             : session
         )
       );
@@ -792,6 +801,15 @@ export function ChatWorkspace() {
     activeChatRequestRef.current = null;
     setIsWaitingForResponse(false);
     setStreamingMessageId(null);
+    setSessions((prev) => prev.map((session) => session.id !== activeSession.id ? session : {
+      ...session,
+      taskState: { status: "interrupted", updatedAt: new Date().toISOString(), detail: "Stopped. Continue to resume from saved workspace files." },
+    }));
+  };
+
+  const handleContinueTask = () => {
+    if (activeSession.taskState?.status !== "interrupted") return;
+    void submitQuery("Continue the previous task from the saved workspace. Inspect the current files and command logs first, keep completed work, and continue only unfinished steps. Verify the requested result and call task_done as your final tool call.", activeSession.mode, { session: activeSession });
   };
 
   const startChessGameInSession = (session: ChatSession) => {
@@ -1183,6 +1201,7 @@ export function ChatWorkspace() {
                     onVisionFollowup={(prompt) => submitQuery(prompt)}
                     chessBusy={isWaitingForResponse || isChessEngineBusy || Boolean(streamingMessageId)}
                     onRegenerate={isLastAssistant ? handleRegenerateLast : undefined}
+                    onContinue={isLastAssistant && activeSession.taskState?.status === "interrupted" ? handleContinueTask : undefined}
                     onEdit={msg.role === "user" && !isWaitingForResponse && !streamingMessageId ? handleEditUserMessage : undefined}
                     onChessMove={(board, fen, move, mood, level) => handleChessMove(activeSession.id, board, fen, move, mood, level)}
                     onChessSettingsChange={(board, mood, level) => handleChessSettingsChange(activeSession.id, board, mood, level)}

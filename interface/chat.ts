@@ -203,6 +203,7 @@ export interface ChatSearchResults {
 }
 
 export type ChatStreamEvent =
+  | { type: "task_state"; status: "running" | "working" | "completed" | "interrupted"; detail?: string }
   | { type: "status"; message: string }
   | { type: "assistant_progress"; message: string }
   | { type: "tool_start"; id: string; tool: string; label: string }
@@ -219,6 +220,7 @@ export interface ChatSession {
   updatedAt: string;
   mode: ChatMode;
   modeIsolated?: boolean;
+  taskState?: { status: "running" | "working" | "completed" | "interrupted"; updatedAt: string; detail?: string };
   chessState?: SkillGuiArtifact;
   messages: Message[];
 }

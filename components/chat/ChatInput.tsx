@@ -113,7 +113,7 @@ export function ChatInput({
             <span className="min-w-0"><span className="block text-xs font-medium text-zinc-800 dark:text-zinc-100">{command.label}</span><span className="mt-0.5 block text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">{command.description}</span></span>
           </button>) : <p className="px-2.5 py-3 text-xs text-zinc-500">No matching commands. Try another name.</p>}
         </div>}
-        <div className={`relative flex flex-col rounded-[26px] border border-zinc-200/90 bg-white/85 shadow-lg shadow-zinc-900/[0.04] backdrop-blur-xl transition-all focus-within:border-indigo-400/60 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-[#1e1f20]/85 dark:shadow-black/30 dark:focus-within:border-white/25 dark:focus-within:ring-white/10 ${disabled ? "opacity-55 pointer-events-none" : ""}`}>
+        <div className={`relative flex flex-col rounded-[26px] border border-zinc-200/90 bg-white/85 shadow-lg shadow-zinc-900/[0.04] backdrop-blur-xl transition-all focus-within:border-indigo-400/60 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-[#1e1f20]/85 dark:shadow-black/30 dark:focus-within:border-white/25 dark:focus-within:ring-white/10 ${disabled ? "opacity-55" : ""}`}>
           {(files.length > 0 || isUploadingFiles) && <div className="flex flex-wrap gap-2 px-3 pt-3" aria-label="Attached files">
             {files.map((file) => <div key={file.id} className="flex max-w-full items-center gap-2 rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950">
               <FileIcon className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
@@ -151,6 +151,7 @@ export function ChatInput({
             <button
               type="button"
               onClick={() => onCrossModeContextChange(!allowCrossModeContext)}
+              disabled={disabled}
               title={allowCrossModeContext ? "Cross-mode lookup enabled for this message" : "Allow Hina to check other modes for this message"}
               aria-label="Toggle cross-mode context"
               aria-pressed={allowCrossModeContext}
