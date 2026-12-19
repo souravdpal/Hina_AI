@@ -12,7 +12,7 @@ import type { UploadedChatFile } from "@/interface/chat";
 export async function ai(
   q: string,
   mode: ChatMode,
-  conversation: { id: string; title: string; regenerate?: boolean },
+  conversation: { id: string; title: string; regenerate?: boolean; rpCharacterId?: string },
   allowCrossModeContext = false,
   onEvent?: (event: ChatStreamEvent) => void,
   modelContext?: string,
@@ -23,7 +23,7 @@ export async function ai(
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query: q, mode, conversationId: conversation.id, title: conversation.title, regenerate: conversation.regenerate, allowCrossModeContext, modelContext, silentPrompt, uploadedFileIds: uploadedFiles.map((file) => file.id) }),
+    body: JSON.stringify({ query: q, mode, conversationId: conversation.id, title: conversation.title, regenerate: conversation.regenerate, allowCrossModeContext, modelContext, silentPrompt, rpCharacterId: conversation.rpCharacterId, uploadedFileIds: uploadedFiles.map((file) => file.id) }),
     signal,
   });
 

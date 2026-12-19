@@ -87,6 +87,16 @@ export interface ChessStoredState {
   summary?: string;
 }
 
+export interface RpCharacter {
+  id: string;
+  name: string;
+  tagline: string;
+  persona: string;
+  imageUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 const globalForMemoryDb = globalThis as typeof globalThis & {
   hinaMemoryDb?: Database.Database;
 };
@@ -104,6 +114,7 @@ function getDatabase() {
       title TEXT NOT NULL DEFAULT 'New conversation',
       mode TEXT NOT NULL DEFAULT 'coding',
       mode_isolated INTEGER NOT NULL DEFAULT 0,
+      rp_character_id TEXT,
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (user_id, id)
     );
@@ -182,6 +193,18 @@ function getDatabase() {
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(user_id, mode, entity, attribute)
     );
+    CREATE TABLE IF NOT EXISTS rp_characters (
+      id TEXT NOT NULL,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      tagline TEXT NOT NULL DEFAULT '',
+      persona TEXT NOT NULL,
+      image_url TEXT NOT NULL DEFAULT '',
+      archived INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, id)
+    );
     CREATE INDEX IF NOT EXISTS long_term_memories_eav_idx
       ON long_term_memories(user_id, entity COLLATE NOCASE, attribute COLLATE NOCASE);
     CREATE VIRTUAL TABLE IF NOT EXISTS long_term_memory_fts USING fts5(
@@ -201,6 +224,7 @@ function getDatabase() {
   if (!sessionColumns.some((column) => column.name === "mode_isolated")) {
     db.exec("ALTER TABLE chat_sessions ADD COLUMN mode_isolated INTEGER NOT NULL DEFAULT 0");
   }
+  if (!sessionColumns.some((column) => column.name === "rp_character_id")) db.exec("ALTER TABLE chat_sessions ADD COLUMN rp_character_id TEXT");
   const messageColumns = db.prepare("PRAGMA table_info(chat_messages)").all() as { name: string }[];
   if (!messageColumns.some((column) => column.name === "artifacts_json")) {
     db.exec("ALTER TABLE chat_messages ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'");
@@ -280,6 +304,14 @@ function ensureMessageArtifactsColumn(db = getDatabase()) {
   if (!columns.some((column) => column.name === "artifacts_json")) {
     db.exec("ALTER TABLE chat_messages ADD COLUMN artifacts_json TEXT NOT NULL DEFAULT '[]'");
   }
+  return db;
+}
+
+function ensureRpCharacterSessionColumn(db = getDatabase()) {
+  // Keep this migration outside the one-time initializer because Next dev can
+  // retain the SQLite connection across hot reloads.
+  const columns = db.prepare("PRAGMA table_info(chat_sessions)").all() as { name: string }[];
+  if (!columns.some((column) => column.name === "rp_character_id")) db.exec("ALTER TABLE chat_sessions ADD COLUMN rp_character_id TEXT");
   return db;
 }
 
@@ -373,21 +405,23 @@ export function appendConversationMessage(input: {
   title: string;
   mode: string;
   artifacts?: SkillGuiArtifact[];
+  rpCharacterId?: string;
 }) {
-  const db = ensureMessageArtifactsColumn();
+  const db = ensureRpCharacterSessionColumn(ensureMessageArtifactsColumn());
   const artifactsJson = JSON.stringify((input.artifacts ?? []).slice(-40));
   const save = db.transaction(() => {
-    db.prepare(`INSERT INTO chat_sessions (id, user_id, title, mode, mode_isolated, updated_at)
-      VALUES (?, ?, ?, ?, 1, datetime('now'))
+    db.prepare(`INSERT INTO chat_sessions (id, user_id, title, mode, mode_isolated, rp_character_id, updated_at)
+      VALUES (?, ?, ?, ?, 1, ?, datetime('now'))
       ON CONFLICT(user_id, id) DO UPDATE SET title = excluded.title,
-      updated_at = excluded.updated_at
+      rp_character_id = COALESCE(chat_sessions.rp_character_id, excluded.rp_character_id), updated_at = excluded.updated_at
       WHERE chat_sessions.mode = excluded.mode AND chat_sessions.mode_isolated = 1`)
-      .run(input.sessionId, input.userId, input.title, input.mode);
-    const session = db.prepare("SELECT mode, mode_isolated FROM chat_sessions WHERE user_id = ? AND id = ?")
-      .get(input.userId, input.sessionId) as { mode: string; mode_isolated: number } | undefined;
+      .run(input.sessionId, input.userId, input.title, input.mode, input.rpCharacterId ?? null);
+    const session = db.prepare("SELECT mode, mode_isolated, rp_character_id FROM chat_sessions WHERE user_id = ? AND id = ?")
+      .get(input.userId, input.sessionId) as { mode: string; mode_isolated: number; rp_character_id: string | null } | undefined;
     if (!session || session.mode !== input.mode || !session.mode_isolated) {
       throw new Error("This conversation belongs to another mode. Start a new chat in this mode to keep its context separate.");
     }
+    if (input.mode === "rp" && session.rp_character_id !== (input.rpCharacterId ?? null)) throw new Error("This RP conversation is already bound to a different character. Start a new RP chat to switch characters.");
     const info = db.prepare(`INSERT INTO chat_messages (user_id, session_id, role, content, artifacts_json)
       VALUES (?, ?, ?, ?, ?)`).run(input.userId, input.sessionId, input.role, input.content, artifactsJson);
     return Number(info.lastInsertRowid);
@@ -404,16 +438,53 @@ export function getConversationHistory(userId: number, sessionId: string, mode: 
 }
 
 export function listConversations(userId: number) {
-  return getDatabase().prepare(`SELECT s.id, s.title, s.mode, s.mode_isolated, s.updated_at,
+  return ensureRpCharacterSessionColumn().prepare(`SELECT s.id, s.title, s.mode, s.mode_isolated, s.rp_character_id, s.updated_at,
       (SELECT content FROM chat_messages m WHERE m.user_id = s.user_id AND m.session_id = s.id
         ORDER BY m.id DESC LIMIT 1) AS last_message
     FROM chat_sessions s WHERE s.user_id = ? ORDER BY s.updated_at DESC LIMIT 50`)
-    .all(userId) as { id: string; title: string; mode: string; mode_isolated: number; updated_at: string; last_message: string | null }[];
+    .all(userId) as { id: string; title: string; mode: string; mode_isolated: number; rp_character_id: string | null; updated_at: string; last_message: string | null }[];
 }
 
 export function getConversationSession(userId: number, sessionId: string) {
-  return getDatabase().prepare("SELECT id, mode, mode_isolated FROM chat_sessions WHERE user_id = ? AND id = ?")
-    .get(userId, sessionId) as { id: string; mode: string; mode_isolated: number } | undefined;
+  return ensureRpCharacterSessionColumn().prepare("SELECT id, mode, mode_isolated, rp_character_id FROM chat_sessions WHERE user_id = ? AND id = ?")
+    .get(userId, sessionId) as { id: string; mode: string; mode_isolated: number; rp_character_id: string | null } | undefined;
+}
+
+function rpCharacterDb() {
+  const db = getDatabase();
+  db.exec(`CREATE TABLE IF NOT EXISTS rp_characters (
+    id TEXT NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, tagline TEXT NOT NULL DEFAULT '',
+    persona TEXT NOT NULL, image_url TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')), archived INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, id)
+  )`);
+  const columns = db.prepare("PRAGMA table_info(rp_characters)").all() as { name: string }[];
+  if (!columns.some((column) => column.name === "archived")) db.exec("ALTER TABLE rp_characters ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+  return db;
+}
+
+function mapRpCharacter(row: Record<string, unknown>): RpCharacter {
+  return { id: String(row.id), name: String(row.name), tagline: String(row.tagline ?? ""), persona: String(row.persona), imageUrl: String(row.image_url ?? ""), createdAt: String(row.created_at), updatedAt: String(row.updated_at) };
+}
+
+export function listRpCharacters(userId: number): RpCharacter[] {
+  return (rpCharacterDb().prepare("SELECT * FROM rp_characters WHERE user_id = ? AND archived = 0 ORDER BY updated_at DESC").all(userId) as Record<string, unknown>[]).map(mapRpCharacter);
+}
+
+export function getRpCharacter(userId: number, id: string): RpCharacter | undefined {
+  const row = rpCharacterDb().prepare("SELECT * FROM rp_characters WHERE user_id = ? AND id = ?").get(userId, id) as Record<string, unknown> | undefined;
+  return row ? mapRpCharacter(row) : undefined;
+}
+
+export function saveRpCharacter(userId: number, input: Omit<RpCharacter, "createdAt" | "updatedAt">) {
+  rpCharacterDb().prepare(`INSERT INTO rp_characters (id, user_id, name, tagline, persona, image_url)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, id) DO UPDATE SET name=excluded.name, tagline=excluded.tagline,
+    persona=excluded.persona, image_url=excluded.image_url, archived=0, updated_at=datetime('now')`)
+    .run(input.id, userId, input.name, input.tagline, input.persona, input.imageUrl);
+  return getRpCharacter(userId, input.id)!;
+}
+
+export function deleteRpCharacter(userId: number, id: string) {
+  rpCharacterDb().prepare("UPDATE rp_characters SET archived = 1, updated_at = datetime('now') WHERE user_id = ? AND id = ?").run(userId, id);
 }
 
 function ensureAgentTaskStatesTable() {

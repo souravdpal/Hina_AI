@@ -14,6 +14,9 @@ export interface ChatSettings {
   maxTokens: number;
   systemPrompt: string;
   personaPrompt: string;
+  rpApiKey: string;
+  rpCompletionUrl: string;
+  rpModel: string;
   speechProvider: "freellm" | "kokoro" | "browser";
   speechApiUrl: string;
   speechApiKey: string;
@@ -28,6 +31,9 @@ export interface ChatSettings {
   searchProvider: "ddgs" | "custom";
   searchApiUrl: string;
   searchApiKey: string;
+  imageApiUrl: string;
+  imageApiKey: string;
+  imageModel: string;
   searchMaxResults: number;
   playerStoragePath: string;
 }

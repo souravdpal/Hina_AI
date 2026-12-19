@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import {
   AudioLines,
   Globe2,
+  Image as ImageIcon,
   AlertCircle,
   Check,
   Cpu,
@@ -482,6 +483,22 @@ export function SettingsModal({
                 Use an absolute writable folder outside the app’s data directory. Leave blank to disable local video playback.
               </span>
             </label>
+          </section>
+
+          <section className="space-y-3 rounded-xl border border-violet-200/80 bg-violet-50/40 p-4 dark:border-violet-500/20 dark:bg-violet-950/10">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-200"><ImageIcon className="h-4 w-4 text-violet-500"/>Image creation</div>
+            <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">Use an OpenAI-compatible image generation API. The Skills Playground and future image tools use this connection.</p>
+            <label className="block space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Image endpoint
+              <input type="url" value={draft.imageApiUrl} onChange={(e) => setDraft((p) => ({ ...p, imageApiUrl: e.target.value }))} placeholder="https://api.openai.com/v1/images/generations" className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-900" />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Image API key
+                <input type="password" autoComplete="new-password" value={draft.imageApiKey} onChange={(e) => setDraft((p) => ({ ...p, imageApiKey: e.target.value }))} placeholder="Image provider API key" className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-mono dark:border-zinc-700 dark:bg-zinc-900" />
+              </label>
+              <label className="block space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Image model
+                <input value={draft.imageModel} onChange={(e) => setDraft((p) => ({ ...p, imageModel: e.target.value }))} placeholder="gpt-image-1" className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-mono dark:border-zinc-700 dark:bg-zinc-900" />
+              </label>
+            </div>
           </section>
 
           <section className="space-y-3 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 dark:border-emerald-500/20 dark:bg-emerald-950/10">

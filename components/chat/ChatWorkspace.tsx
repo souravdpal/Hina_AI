@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Sun,
 } from "lucide-react";
 import type { AuthResponse, AuthUser } from "@/interface";
@@ -47,6 +48,7 @@ import {
 } from "./types";
 
 type SubmitOptions = { session?: ChatSession; modelContext?: string; gameId?: string; hideUserInChessRoom?: boolean; silentPrompt?: boolean };
+type RpCharacterOption = { id: string; name: string; imageUrl: string; tagline: string };
 const CHESS_STORAGE_KEY = "hina-active-chess-games-v1";
 
 function lastChessBoard(session: ChatSession): SkillGuiArtifact | undefined {
@@ -213,6 +215,7 @@ export function ChatWorkspace() {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [rpCharacters, setRpCharacters] = useState<RpCharacterOption[]>([]);
   const [chessStateReady, setChessStateReady] = useState(false);
   const [historyRetryToken, setHistoryRetryToken] = useState(0);
   const [historyLoadError, setHistoryLoadError] = useState("");
@@ -225,9 +228,11 @@ export function ChatWorkspace() {
   const responseAnchorRef = useRef<string | null>(null);
   const stoppedGamesRef = useRef(new Set<string>());
   const uploadGenerationRef = useRef(0);
+  const pendingRpSessionIdRef = useRef<string | null>(null);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+  const activeRpCharacter = rpCharacters.find((character) => character.id === activeSession.rpCharacterId);
   const visibleMessages = activeSession.messages.filter((message) => !message.internal);
   const latestMessage = visibleMessages[visibleMessages.length - 1];
   const currentBoard = lastChessBoard(activeSession);
@@ -271,6 +276,10 @@ export function ChatWorkspace() {
         setSettings(normalizeChatSettings(payload));
       })
       .catch(() => {});
+    fetch("/api/rp/characters", { cache: "no-store" })
+      .then((response) => response.ok ? response.json() as Promise<{ characters?: RpCharacterOption[] }> : null)
+      .then((data) => { if (active && data?.characters) setRpCharacters(data.characters); })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -288,9 +297,28 @@ export function ChatWorkspace() {
         if (!active || !data) return;
         setHistoryLoadError("");
         setSkills(data.skills ?? []);
+        const requestedCharacter = new URLSearchParams(window.location.search).get("rpCharacter");
         if (data.conversations?.length) {
-          setSessions(restoreChessBoards(data.conversations));
-          setActiveSessionId(data.conversations[0].id);
+          if (requestedCharacter && /^[\w-]{1,100}$/.test(requestedCharacter)) {
+            const newSession: ChatSession = { id: `session-${crypto.randomUUID()}`, title: "New roleplay", updatedAt: "Just now", mode: "rp", modeIsolated: true, rpCharacterId: requestedCharacter, messages: [] };
+            pendingRpSessionIdRef.current = newSession.id;
+            setSessions([newSession, ...restoreChessBoards(data.conversations)]);
+            setActiveSessionId(newSession.id);
+            window.history.replaceState({}, "", "/");
+          } else {
+            const restored = restoreChessBoards(data.conversations);
+            const pendingId = pendingRpSessionIdRef.current;
+            setSessions((current) => {
+              const pending = pendingId ? current.find((session) => session.id === pendingId && !restored.some((saved) => saved.id === pendingId)) : undefined;
+              return [...(pending ? [pending] : []), ...restored];
+            });
+            setActiveSessionId(pendingId && !restored.some((session) => session.id === pendingId) ? pendingId : data.conversations[0].id);
+            if (restored.some((session) => session.id === pendingId)) pendingRpSessionIdRef.current = null;
+          }
+        } else if (requestedCharacter && /^[\w-]{1,100}$/.test(requestedCharacter)) {
+          const newSession: ChatSession = { id: `session-${crypto.randomUUID()}`, title: "New roleplay", updatedAt: "Just now", mode: "rp", modeIsolated: true, rpCharacterId: requestedCharacter, messages: [] };
+          pendingRpSessionIdRef.current = newSession.id;
+          setSessions([newSession]); setActiveSessionId(newSession.id); window.history.replaceState({}, "", "/");
         }
         setChessStateReady(true);
       })
@@ -298,6 +326,14 @@ export function ChatWorkspace() {
         if (!active) return;
         setHistoryLoadError("Saved conversations are still on this device, but the history service did not load them.");
         setChessStateReady(true);
+        const requestedCharacter = new URLSearchParams(window.location.search).get("rpCharacter");
+        if (requestedCharacter && /^[\w-]{1,100}$/.test(requestedCharacter)) {
+          const newSession: ChatSession = { id: `session-${crypto.randomUUID()}`, title: "New roleplay", updatedAt: "Just now", mode: "rp", modeIsolated: true, rpCharacterId: requestedCharacter, messages: [] };
+          pendingRpSessionIdRef.current = newSession.id;
+          setSessions((current) => [newSession, ...current]);
+          setActiveSessionId(newSession.id);
+          window.history.replaceState({}, "", "/");
+        }
         if (historyRetryToken === 0) retryTimer = setTimeout(() => { if (active) setHistoryRetryToken(1); }, 1000);
       });
     return () => { active = false; if (retryTimer) clearTimeout(retryTimer); };
@@ -401,6 +437,32 @@ export function ChatWorkspace() {
     void fetch(`/api/files?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
   };
 
+  const startRpWithCharacter = (characterId: string) => {
+    const character = rpCharacters.find((item) => item.id === characterId);
+    if (!character) return;
+    clearPendingAttachments();
+    activeChatRequestRef.current?.abort();
+    activeChatRequestRef.current = null;
+    stopStreamingRef.current = true;
+    setStreamingMessageId(null);
+    setIsWaitingForResponse(false);
+    const newSession: ChatSession = {
+      id: `session-${crypto.randomUUID()}`,
+      title: `${character.name} · New RP`,
+      updatedAt: "Just now",
+      mode: "rp",
+      modeIsolated: true,
+      rpCharacterId: character.id,
+      rpCharacterName: character.name,
+      rpCharacterImageUrl: character.imageUrl,
+      messages: [],
+    };
+    pendingRpSessionIdRef.current = newSession.id;
+    setSessions((current) => [newSession, ...current]);
+    setActiveSessionId(newSession.id);
+    setInput("");
+  };
+
   const handleModeChange = (mode: ChatMode) => {
     clearPendingAttachments();
     if (mode === "chess") {
@@ -437,6 +499,7 @@ export function ChatWorkspace() {
       updatedAt: "Just now",
       mode: activeSession.mode === "chess" ? "coding" : activeSession.mode,
       modeIsolated: true,
+      ...(activeSession.mode === "rp" && activeSession.rpCharacterId ? { rpCharacterId: activeSession.rpCharacterId } : {}),
       messages: [],
     };
     setSessions((prev) => [newSession, ...prev]);
@@ -695,6 +758,7 @@ export function ChatWorkspace() {
       const fullResponse = await ai(userQuery, modeForReply, {
         id: targetSessionId,
         title: conversationTitle,
+        rpCharacterId: targetSession.rpCharacterId,
       }, allowCrossModeForMessage, (event) => applyAgentEvent(targetSessionId, assistantMsgId, event), modelContext, options.silentPrompt, filesForMessage, requestController.signal);
       setIsWaitingForResponse(false);
       setSessions((prev) =>
@@ -1006,6 +1070,16 @@ export function ChatWorkspace() {
           ? ["Compare the sources", "Go deeper on this", "What changed most recently?"]
           : ["Go a little deeper", "Show me an example", "What should I try next?"];
 
+  const rpCharacterPicker = <label className="inline-flex items-center gap-2 rounded-xl border border-fuchsia-200 dark:border-fuchsia-500/30 bg-fuchsia-50 dark:bg-fuchsia-500/10 px-2.5 py-1.5 text-xs text-fuchsia-800 dark:text-fuchsia-200">
+    <Sparkles className="h-3.5 w-3.5 shrink-0" />
+    <span className="sr-only">RP character</span>
+    <select aria-label="Choose RP character" value={activeSession.rpCharacterId ?? ""} onChange={(event) => startRpWithCharacter(event.target.value)} className="max-w-40 bg-transparent font-medium outline-none">
+      {!activeSession.rpCharacterId && <option value="" disabled>Choose character</option>}
+      {activeSession.rpCharacterId && !rpCharacters.some((character) => character.id === activeSession.rpCharacterId) && <option value={activeSession.rpCharacterId}>{activeSession.rpCharacterName || "Current character"}</option>}
+      {rpCharacters.map((character) => <option key={character.id} value={character.id}>{character.name}</option>)}
+    </select>
+  </label>;
+
   const chatComposer = <ChatInput
     value={input}
     onChange={setInput}
@@ -1089,6 +1163,7 @@ export function ChatWorkspace() {
               <div className="hidden sm:block">
                 {activeSession.mode === "chess" ? <span className="text-xs text-zinc-500">Hina’s conversation</span> : <ModeSelector selectedMode={activeSession.mode} onSelect={handleModeChange} />}
               </div>
+              {activeSession.mode === "rp" && <div className="hidden lg:block">{rpCharacterPicker}</div>}
 
               {/* Mobile brand title */}
               <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 sm:hidden">
@@ -1108,6 +1183,9 @@ export function ChatWorkspace() {
               </Link>
               <Link href="/skills" title="Run skills without a model" className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
                 <Code2 className="h-4 w-4 text-violet-500" /><span className="hidden md:inline">Skill Lab</span>
+              </Link>
+              <Link href="/rp" title="Create and choose RP characters" className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-200 dark:border-fuchsia-500/30 bg-fuchsia-50 dark:bg-fuchsia-500/10 px-2.5 py-1.5 text-xs font-medium text-fuchsia-700 dark:text-fuchsia-300 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-500/20 transition-colors">
+                <Sparkles className="h-4 w-4" /><span className="hidden md:inline">Characters</span>
               </Link>
               <button
                 type="button"
@@ -1159,11 +1237,9 @@ export function ChatWorkspace() {
           </div>
 
           {/* Mobile mode switcher row */}
-          {activeSession.mode !== "chess" && <div className="flex justify-center px-3 pb-2 sm:hidden">
-            <ModeSelector
-              selectedMode={activeSession.mode}
-              onSelect={handleModeChange}
-            />
+          {activeSession.mode !== "chess" && <div className="flex flex-wrap items-center justify-center gap-2 px-3 pb-2 sm:hidden">
+            <ModeSelector selectedMode={activeSession.mode} onSelect={handleModeChange} />
+            {activeSession.mode === "rp" && rpCharacterPicker}
           </div>}
         </header>
 
@@ -1193,6 +1269,8 @@ export function ChatWorkspace() {
                   const userPrompt = visibleMessages.slice(0, idx).reverse().find((message) => message.role === "user")?.content;
                   return <React.Fragment key={msg.id}><MessageBubble
                     message={msg}
+                    assistantName={msg.role === "assistant" && activeSession.mode === "rp" ? activeRpCharacter?.name ?? activeSession.rpCharacterName : undefined}
+                    assistantImageUrl={msg.role === "assistant" && activeSession.mode === "rp" ? activeRpCharacter?.imageUrl ?? activeSession.rpCharacterImageUrl : undefined}
                     conversationId={activeSession.id}
                     settings={settings}
                     userPrompt={userPrompt}

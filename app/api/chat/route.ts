@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { generateAIResponse } from "@/lib/ai/brain";
 import { getSessionUser } from "@/lib/auth/session";
-import { appendConversationMessage, getAgentTaskState, getChessGameState, getConversationMessages, getConversationSession, getPlayerHistoryMap, listConversations, saveChessGameState, setAgentTaskState } from "@/lib/ai/memory";
+import { appendConversationMessage, getAgentTaskState, getChessGameState, getConversationMessages, getConversationSession, getPlayerHistoryMap, getRpCharacter, listConversations, saveChessGameState, setAgentTaskState } from "@/lib/ai/memory";
 import { getVisionFeedbackProfile, getVisionSearchesForMessage, visionResultsForChat } from "@/lib/ai/vision/store";
 import { getSkillRegistry } from "@/lib/ai/skills";
 import { choosePersistentStockfishMove } from "@/lib/ai/chess-engine";
@@ -29,6 +29,8 @@ function moveCaptures(fen: string, move: string) {
 function publicChatError(error: unknown) {
   const detail = error instanceof Error ? error.message : "";
   if (detail.startsWith("Add your API key")) return detail;
+  if (detail.startsWith("Add an RP API key")) return detail;
+  if (detail.startsWith("Choose a saved RP character") || detail.startsWith("That RP character") || detail.startsWith("This RP conversation")) return detail;
   if (/no_providers_configured/i.test(detail)) {
     return "The model gateway has no upstream provider key configured for this model. Add a provider key in its Keys settings, or choose a model supported by a configured provider.";
   }
@@ -45,11 +47,14 @@ export async function GET() {
   const visionProfile = getVisionFeedbackProfile(user.id);
   const conversations = listConversations(user.id).map((conversation) => {
     const chessState = getChessGameState(user.id, conversation.id);
+    const rpCharacter = conversation.rp_character_id ? getRpCharacter(user.id, conversation.rp_character_id) : undefined;
     return {
       id: conversation.id,
       title: conversation.title,
       mode: conversation.mode,
       modeIsolated: conversation.mode_isolated === 1,
+      ...(conversation.rp_character_id ? { rpCharacterId: conversation.rp_character_id } : {}),
+      ...(rpCharacter ? { rpCharacterName: rpCharacter.name, rpCharacterImageUrl: rpCharacter.imageUrl } : {}),
       taskState: getAgentTaskState(user.id, conversation.id),
       updatedAt: conversation.updated_at,
       chessState: chessState ? { kind: "chess_board" as const, ...chessState } : undefined,
@@ -233,6 +238,8 @@ export async function POST(request: Request) {
   const title = typeof requestBody.title === "string" ? requestBody.title.slice(0, 160) : "New conversation";
   const modes = ["rp", "coding", "agentic", "live", "chess"] as const;
   const mode = typeof requestBody.mode === "string" ? requestBody.mode : "coding";
+  const rpCharacterId = typeof requestBody.rpCharacterId === "string" ? requestBody.rpCharacterId : undefined;
+  if (mode === "rp" && (!rpCharacterId || !/^[\w-]{1,100}$/.test(rpCharacterId))) return NextResponse.json({ error: "Choose a saved RP character before chatting." }, { status: 400 });
   if (!modes.includes(mode as (typeof modes)[number])) return NextResponse.json({ error: "Choose a valid chat mode." }, { status: 400 });
   const regenerate = requestBody.regenerate === true;
   const allowCrossModeContext = requestBody.allowCrossModeContext === true;
@@ -303,7 +310,7 @@ export async function POST(request: Request) {
           }
           if (!cancelled && !generationController.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
         };
-        void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, signal: generationController.signal, onEvent: send })
+        void generateAIResponse({ query, conversationId, title, mode, regenerate, allowCrossModeContext, silentPrompt, modelContext, uploadedFiles, rpCharacterId, signal: generationController.signal, onEvent: send })
           .then((response) => {
             const taskState = getAgentTaskState(user.id, conversationId);
             if (taskState?.status === "working") {
@@ -348,7 +355,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Please sign in to chat." }, { status: 401 });
     }
 
-    if (error instanceof Error && error.message.startsWith("Add your API key")) {
+    if (error instanceof Error && (error.message.startsWith("Add your API key") || error.message.startsWith("Add an RP API key") || error.message.startsWith("Choose a saved RP character") || error.message.startsWith("That RP character") || error.message.startsWith("This RP conversation"))) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
 

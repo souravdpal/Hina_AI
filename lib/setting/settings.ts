@@ -23,6 +23,9 @@ const DEFAULT_SETTINGS: ChatSettings = {
   maxTokens: 2048,
   systemPrompt: "",
   personaPrompt: "",
+  rpApiKey: "",
+  rpCompletionUrl: "https://api.openai.com/v1/chat/completions",
+  rpModel: "gpt-4o-mini",
   speechProvider: "freellm",
   speechApiUrl: "https://api.openai.com/v1/audio/speech",
   speechApiKey: "",
@@ -37,6 +40,9 @@ const DEFAULT_SETTINGS: ChatSettings = {
   searchProvider: "ddgs",
   searchApiUrl: "",
   searchApiKey: "",
+  imageApiUrl: "https://api.openai.com/v1/images/generations",
+  imageApiKey: "",
+  imageModel: "gpt-image-1",
   searchMaxResults: 6,
   playerStoragePath: "",
 };
@@ -81,6 +87,9 @@ function sanitizeSettings(input?: Partial<ChatSettings> | null): ChatSettings {
       typeof input?.personaPrompt === "string"
         ? input.personaPrompt.slice(0, 30_000)
         : DEFAULT_SETTINGS.personaPrompt,
+    rpApiKey: typeof input?.rpApiKey === "string" ? input.rpApiKey.trim() : DEFAULT_SETTINGS.rpApiKey,
+    rpCompletionUrl: typeof input?.rpCompletionUrl === "string" && input.rpCompletionUrl.trim() ? input.rpCompletionUrl.trim() : DEFAULT_SETTINGS.rpCompletionUrl,
+    rpModel: typeof input?.rpModel === "string" && input.rpModel.trim() ? input.rpModel.trim() : DEFAULT_SETTINGS.rpModel,
     speechProvider: input?.speechProvider === "kokoro" || input?.speechProvider === "browser" ? input.speechProvider : "freellm",
     speechApiUrl: typeof input?.speechApiUrl === "string" && input.speechApiUrl.trim() ? input.speechApiUrl.trim() : DEFAULT_SETTINGS.speechApiUrl,
     speechApiKey: typeof input?.speechApiKey === "string" ? input.speechApiKey.trim() : "",
@@ -95,6 +104,9 @@ function sanitizeSettings(input?: Partial<ChatSettings> | null): ChatSettings {
     searchProvider: input?.searchProvider === "custom" ? "custom" : "ddgs",
     searchApiUrl: typeof input?.searchApiUrl === "string" ? input.searchApiUrl.trim() : "",
     searchApiKey: typeof input?.searchApiKey === "string" ? input.searchApiKey.trim() : "",
+    imageApiUrl: typeof input?.imageApiUrl === "string" && input.imageApiUrl.trim() ? input.imageApiUrl.trim() : DEFAULT_SETTINGS.imageApiUrl,
+    imageApiKey: typeof input?.imageApiKey === "string" ? input.imageApiKey.trim() : "",
+    imageModel: typeof input?.imageModel === "string" && input.imageModel.trim() ? input.imageModel.trim() : DEFAULT_SETTINGS.imageModel,
     searchMaxResults: Number.isFinite(Number(input?.searchMaxResults)) ? Math.max(1, Math.min(10, Math.round(Number(input?.searchMaxResults)))) : 6,
     playerStoragePath: typeof input?.playerStoragePath === "string" ? input.playerStoragePath.trim() : "",
   };
@@ -146,9 +158,15 @@ async function saveVoiceSettings(userId: number, settings: ChatSettings) {
     searchProvider: settings.searchProvider,
     searchApiUrl: settings.searchApiUrl,
     searchApiKey: settings.searchApiKey,
+    imageApiUrl: settings.imageApiUrl,
+    imageApiKey: settings.imageApiKey,
+    imageModel: settings.imageModel,
     searchMaxResults: settings.searchMaxResults,
     playerStoragePath: settings.playerStoragePath,
     personaPrompt: settings.personaPrompt,
+    rpApiKey: settings.rpApiKey,
+    rpCompletionUrl: settings.rpCompletionUrl,
+    rpModel: settings.rpModel,
   };
   await prisma.$executeRawUnsafe(
     'INSERT INTO "VoiceSettings" ("userId", "settings") VALUES (?, ?) ON CONFLICT("userId") DO UPDATE SET "settings" = excluded."settings"',
@@ -231,9 +249,9 @@ export async function saveSetting(
       voiceStorePath: _voiceStorePath,
       transcriptionApiUrl: _transcriptionApiUrl, transcriptionApiKey: _transcriptionApiKey,
       transcriptionModel: _transcriptionModel, autoSpeak: _autoSpeak,
-      searchProvider: _searchProvider, searchApiUrl: _searchApiUrl, searchApiKey: _searchApiKey,
+      searchProvider: _searchProvider, searchApiUrl: _searchApiUrl, searchApiKey: _searchApiKey, imageApiUrl: _imageApiUrl, imageApiKey: _imageApiKey, imageModel: _imageModel,
       searchMaxResults: _searchMaxResults, playerStoragePath: _playerStoragePath,
-      personaPrompt: _personaPrompt, ...chatSettings
+      personaPrompt: _personaPrompt, rpApiKey: _rpApiKey, rpCompletionUrl: _rpCompletionUrl, rpModel: _rpModel, ...chatSettings
     } = clean;
 
     if (clean.playerStoragePath && !path.isAbsolute(clean.playerStoragePath)) {

@@ -20,6 +20,8 @@ interface MessageBubbleProps {
   onContinue?: () => void;
   onEdit?: (messageId: string, nextContent: string) => void;
   settings: ChatSettings;
+  assistantName?: string;
+  assistantImageUrl?: string;
   userPrompt?: string;
   externalOpenRequest?: { searchId?: string; resultId?: string; index?: number; nonce: number } | null;
   onVisionFollowup?: (prompt: string) => void;
@@ -65,6 +67,8 @@ export function MessageBubble({
   onContinue,
   onEdit,
   settings,
+  assistantName,
+  assistantImageUrl,
   userPrompt,
   externalOpenRequest,
   onVisionFollowup,
@@ -236,15 +240,16 @@ export function MessageBubble({
         className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${
           modeInfo?.accentColor ?? "from-indigo-500 to-violet-600"
         } text-white shadow-xs`}
+        style={assistantImageUrl ? { backgroundImage: `url("${assistantImageUrl.replaceAll('"', '%22')}")`, backgroundPosition: "center", backgroundSize: "cover" } : undefined}
       >
-        <Sparkles className="h-4 w-4" />
+        {!assistantImageUrl && <Sparkles className="h-4 w-4" />}
       </div>
 
       <div className="min-w-0 flex-1">
         {/* Assistant header meta */}
         <div className="mb-1.5 flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-            Hina AI
+            {assistantName || "Hina AI"}
           </span>
           {modeInfo && (
             <span

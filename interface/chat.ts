@@ -220,6 +220,9 @@ export interface ChatSession {
   updatedAt: string;
   mode: ChatMode;
   modeIsolated?: boolean;
+  rpCharacterId?: string;
+  rpCharacterName?: string;
+  rpCharacterImageUrl?: string;
   taskState?: { status: "running" | "working" | "completed" | "interrupted"; updatedAt: string; detail?: string };
   chessState?: SkillGuiArtifact;
   messages: Message[];
