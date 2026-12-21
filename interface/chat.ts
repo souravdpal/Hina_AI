@@ -150,6 +150,7 @@ export interface ChatSearchResult {
   width?: number;
   height?: number;
   mimeType?: string;
+  perceptualHash?: string;
   score?: number;
   scoreBreakdown?: {
     semantic: number;

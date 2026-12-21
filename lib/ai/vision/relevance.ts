@@ -86,6 +86,7 @@ export async function scoreCandidatesWithClip(
 export function evaluateSemanticRelevance(
   result: VisionImageResult,
   spec: ImageQuerySpec,
+  options: { requireIntentMatch?: boolean } = {},
 ): SemanticEvaluation {
   const haystack = `${result.title} ${result.content} ${result.source ?? ""} ${result.attribution ?? ""} ${result.url} ${result.imageUrl}`.toLowerCase();
   const titleAndDesc = `${result.title} ${result.content}`.toLowerCase();
@@ -188,10 +189,32 @@ export function evaluateSemanticRelevance(
     .flatMap((term) => imageQueryTokens(term))
     .filter((term, idx, arr) => arr.indexOf(term) === idx);
 
+  const intentText = [...spec.style, ...spec.visualAttributes].join(" ").toLowerCase();
+  if (/\b(?:normal clothes|everyday|daily wear|casual|streetwear|outfits?)\b/i.test(intentText)) {
+    intentTerms.push("casual", "everyday", "street", "outfit", "clothing", "off-duty");
+  }
+  if (/\b(?:old hollywood|vintage glamour|classic hollywood)\b/i.test(intentText)) {
+    intentTerms.push("vintage", "glamour", "classic", "red carpet");
+  }
+  if (/\b(?:gothic|dark romantic)\b/i.test(intentText)) {
+    intentTerms.push("gothic", "dark", "black", "alternative");
+  }
+  const uniqueIntentTerms = [...new Set(intentTerms)];
+
   let intentAlignment = 0.65; // Neutral baseline when general query has no style qualifiers
-  if (intentTerms.length > 0) {
-    const matchedIntent = intentTerms.filter((term) => haystack.includes(term));
-    intentAlignment = 0.35 + 0.65 * (matchedIntent.length / intentTerms.length);
+  if (uniqueIntentTerms.length > 0) {
+    const matchedIntent = uniqueIntentTerms.filter((term) => haystack.includes(term));
+    intentAlignment = 0.35 + 0.65 * (matchedIntent.length / uniqueIntentTerms.length);
+    if (options.requireIntentMatch !== false && !matchedIntent.length && (spec.style.length || spec.visualAttributes.length) && typeof result.clipScore !== "number") {
+      return {
+        semanticScore: subjectCoverage * 0.68 + intentAlignment * 0.32,
+        subjectCoverage,
+        intentAlignment,
+        exclusionPenalty,
+        method: "lexical_intent",
+        rejectReason: "requested visual style was not found in result metadata",
+      };
+    }
   }
 
   // Style/aspect harmony boost

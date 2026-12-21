@@ -17,6 +17,7 @@ interface ProtectedImageProps {
   inline?: boolean;
   openOnClick?: boolean;
   onImageClick?: () => void;
+  loading?: "eager" | "lazy";
 }
 
 interface RecoveredImage {
@@ -100,7 +101,7 @@ async function searchReplacementImages(query: string, relevanceQuery: string): P
   }
 }
 
-export function ProtectedImage({ src, fallbackSrc, referer, alt, className, fallbackClassName = "", recoveryQuery, proxy = true, inline = false, openOnClick = true, onImageClick }: ProtectedImageProps) {
+export function ProtectedImage({ src, fallbackSrc, referer, alt, className, fallbackClassName = "", recoveryQuery, proxy = true, inline = false, openOnClick = true, onImageClick, loading = "lazy" }: ProtectedImageProps) {
   const [preview, setPreview] = useState<PreviewState>({ key: "", attempts: 0, recovered: [], rounds: 0, recovering: false, loaded: false });
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const recoveryLock = useRef(false);
@@ -194,7 +195,8 @@ export function ProtectedImage({ src, fallbackSrc, referer, alt, className, fall
   const image = <img
       src={candidate.url}
       alt={alt}
-      loading="lazy"
+      loading={loading}
+      fetchPriority={loading === "eager" ? "high" : "auto"}
       onError={advance}
       onLoad={(event) => {
         const imageElement = event.currentTarget;

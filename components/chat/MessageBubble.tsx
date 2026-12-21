@@ -9,6 +9,7 @@ import { speakText } from "./speech";
 import { extractYouTubeId, isImageUrl, LinkArtifacts } from "./LinkArtifacts";
 import { SkillArtifacts } from "./SkillArtifacts";
 import { VisionGallery } from "./VisionGallery";
+import { parseGalleryDirective } from "@/lib/ai/vision/presentation";
 import { ActivityCard } from "./ActivityCard";
 import { groundImageQuery, imageResultMatches } from "@/lib/ai/image-relevance";
 
@@ -90,6 +91,7 @@ export function MessageBubble({
   const inlineImageUrls = new Set([...message.content.matchAll(/https?:\/\/(?:[^()\s]|\([^()\s]*\))+/g)].map(([url]) => url.replace(/[.,;!?)]+$/, "")).filter(isImageUrl).map(normalizeImageUrl));
   const shownImageTitles = inlineImageTitles.filter(Boolean);
   const seenImageUrls = new Set(inlineImageUrls);
+  const parsedGallery = message.content ? parseGalleryDirective(message.content) : { cleanContent: "", presentation: null };
   const visibleSearches = (message.searches ?? []).map((search) => {
     if (search.kind !== "images") return { ...search, sourceQuery: search.query };
     const imageQuery = search.searchId ? search.query : (userPrompt ? groundImageQuery(userPrompt, search.query) : search.query);
@@ -299,7 +301,7 @@ export function MessageBubble({
               />
             ) : null}
             {message.content.trim() && (
-              <RichMessageContent content={message.content} isStreaming={isStreaming} imageSubject={userPrompt} />
+              <RichMessageContent content={parsedGallery.cleanContent} isStreaming={isStreaming} imageSubject={userPrompt} />
             )}
           </div>
         )}
@@ -309,8 +311,9 @@ export function MessageBubble({
             <div key={`images-${search.searchId ?? search.query}-${searchIndex}`} className="mt-3">
               <VisionGallery
                 search={search}
+                presentation={parsedGallery.presentation}
                 conversationId={conversationId}
-                initialVisibleCount={8}
+                initialVisibleCount={4}
                 externalOpenRequest={externalOpenRequest}
                 onMoreLikeThis={onVisionFollowup}
               />

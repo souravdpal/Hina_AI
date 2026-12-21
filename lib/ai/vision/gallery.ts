@@ -135,7 +135,7 @@ export async function searchVisionGallery(input: {
   const page = input.options?.page ?? (spec.action === "paginate" && previous ? previous.page + 1 : 1);
   const activeProviders = availableImageProviders(input.settings, input.providers);
   const providerIds = activeProviders.map((p) => p.id);
-  const cacheEligible = !activeProviders.some((p) => p.noCache);
+  const cacheEligible = !activeProviders[0]?.noCache;
   const cacheKey = buildCacheKey(spec, page, providerIds);
 
   let multiResult: MultiProviderSearchResult | undefined;
@@ -154,6 +154,9 @@ export async function searchVisionGallery(input: {
       page,
       settings: input.settings,
       providers: activeProviders,
+      excludeImageUrls: (spec.action === "paginate" || spec.action === "refine") && previous
+        ? previous.results.map((result) => result.imageUrl)
+        : [],
     });
     if (cacheEligible && !multiResult.noCache && multiResult.results.length > 0) {
       setCachedVisionQuery(cacheKey, multiResult, 600);
@@ -168,10 +171,10 @@ export async function searchVisionGallery(input: {
   // Deduplicate raw provider results before probing bytes
   const priorIds = [
     ...(input.options?.excludeResultIds ?? []),
-    ...(spec.action === "paginate" && previous ? previous.results.map((r) => r.id) : []),
+    ...((spec.action === "paginate" || spec.action === "refine") && previous ? previous.results.map((r) => r.id) : []),
   ];
-  const priorUrls = spec.action === "paginate" && previous ? previous.results.map((r) => r.imageUrl) : [];
-  const priorHashes = spec.action === "paginate" && previous
+  const priorUrls = (spec.action === "paginate" || spec.action === "refine") && previous ? previous.results.map((r) => r.imageUrl) : [];
+  const priorHashes = (spec.action === "paginate" || spec.action === "refine") && previous
     ? previous.results.map((r) => r.perceptualHash).filter((h): h is string => Boolean(h))
     : [];
 
@@ -181,12 +184,22 @@ export async function searchVisionGallery(input: {
     priorHashes,
   });
 
-  // Validate image URLs, MIME types, dimensions, and compute sharpness + perceptual hash on top candidates
+  // Rank provider metadata first so byte downloads and sharpness checks are
+  // limited to a relevant shortlist instead of following provider order.
+  const shortlist = rankVisionResults(
+    preDeduped,
+    spec,
+    input.options?.weights ?? DEFAULT_RANKING_WEIGHTS,
+    feedback,
+    { requireIntentMatch: false },
+  );
+
+  // Validate image URLs, MIME types, dimensions, and sharpness on a small shortlist.
   let sharpnessProbeCount = 0;
   const validateBytes = input.options?.validateBytes ?? process.env.HINA_VISION_VALIDATE_BYTES !== "0";
-  const validation = await validateCandidateBatch(preDeduped, spec, {
+  const validation = await validateCandidateBatch(shortlist.results, spec, {
     validateBytes,
-    maxProbe: Math.min(20, spec.resultCount + 6),
+    maxProbe: Math.min(16, Math.max(4, spec.resultCount)),
     concurrency: 6,
     fetchFn: input.fetchFn,
     onBytes: async (item, bytes) => {
@@ -228,7 +241,7 @@ export async function searchVisionGallery(input: {
   );
 
   const rejectedReasons: Record<string, number> = {};
-  for (const r of [...validation.rejected, ...ranked.rejected]) {
+  for (const r of [...shortlist.rejected, ...validation.rejected, ...ranked.rejected]) {
     rejectedReasons[r.reason] = (rejectedReasons[r.reason] ?? 0) + 1;
   }
 
@@ -247,7 +260,7 @@ export async function searchVisionGallery(input: {
     candidateCount: multiResult.results.length,
     validatedCount: validation.valid.length,
     deduplicatedCount: deduped.length,
-    rejectedCount: validation.rejected.length + ranked.rejected.length,
+    rejectedCount: shortlist.rejected.length + validation.rejected.length + ranked.rejected.length,
     rejectedReasons,
     cacheHit,
     clipEnabled,

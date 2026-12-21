@@ -34,6 +34,9 @@ function publicChatError(error: unknown) {
   if (/no_providers_configured/i.test(detail)) {
     return "The model gateway has no upstream provider key configured for this model. Add a provider key in its Keys settings, or choose a model supported by a configured provider.";
   }
+  if (/API Error 429|rate[_ -]limit|too many requests/i.test(detail)) {
+    return "The model provider is still rate limiting this request after Hina's cooldown retries. Your message is saved; use Regenerate to retry later.";
+  }
   if (/timeout|timed out|upstream_failed|routed attempt|provider.*unavailable/i.test(detail)) {
     return "The model provider is temporarily unavailable or timed out. Your message is saved; use Regenerate to retry.";
   }

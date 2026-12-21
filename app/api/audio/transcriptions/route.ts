@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { getSettings } from "@/lib/setting/settings";
+import { fetchProviderWithRetry } from "@/lib/ai/provider-retry";
 
 export async function POST(request: Request) {
   const user = await getSessionUser();
@@ -29,12 +30,12 @@ export async function POST(request: Request) {
     if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey.trim())) {
       return NextResponse.json({ error: "The transcription API key contains unsupported characters. Re-enter the key in Settings." }, { status: 400 });
     }
-    const response = await fetch(transcriptionUrl, {
+    const response = await fetchProviderWithRetry(() => fetch(transcriptionUrl, {
       method: "POST",
       headers: apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : undefined,
       body: outgoing,
       signal: AbortSignal.timeout(90000),
-    });
+    }), { signal: request.signal, maxWaitMs: 90_000 });
     if (!response.ok) {
       const detail = (await response.text()).slice(0, 500);
       return NextResponse.json({ error: `Transcription provider returned ${response.status}: ${detail || response.statusText}` }, { status: 502 });

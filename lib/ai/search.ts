@@ -1,3 +1,4 @@
+import { fetchProviderWithRetry } from "./provider-retry";
 import { getSettings } from "@/lib/setting/settings";
 import { runSkillFunction } from "@/lib/ai/skills";
 import { imageResultMatches, imageSearchAnchor } from "@/lib/ai/image-relevance";
@@ -26,6 +27,7 @@ export interface SearchResult {
   width?: number;
   height?: number;
   mimeType?: string;
+  perceptualHash?: string;
   score?: number;
   scoreBreakdown?: VisionImageResult["scoreBreakdown"];
   rankDebug?: VisionImageResult["rankDebug"];
@@ -182,13 +184,13 @@ export async function searchForUser(
   if (settings.searchProvider === "custom") {
     if (!settings.searchApiUrl?.trim()) throw new Error("Add a search endpoint in Settings.");
     const endpoint = addSearchPath(settings.searchApiUrl.trim()).toString();
-    const response = await fetch(endpoint, {
+    const response = await fetchProviderWithRetry(() => fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(configuredKey ? { Authorization: `Bearer ${configuredKey}` } : {}) },
       body: JSON.stringify({ query: normalizedQuery, max_results: limit, topic: "general", kind, include_images: false, include_answer: true }),
       signal: AbortSignal.timeout(20000),
       cache: "no-store",
-    });
+    }), { maxWaitMs: 90_000 });
     if (!response.ok) throw new Error(`Custom search returned ${response.status}. ${(await response.text()).slice(0, 300)}`);
     data = (await response.json()) as Record<string, unknown>;
     provider = "Custom search";

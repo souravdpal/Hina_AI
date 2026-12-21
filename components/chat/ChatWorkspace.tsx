@@ -230,6 +230,18 @@ export function ChatWorkspace() {
   const uploadGenerationRef = useRef(0);
   const pendingRpSessionIdRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    const pauseOtherMedia = (event: Event) => {
+      const active = event.target;
+      if (!(active instanceof HTMLMediaElement)) return;
+      document.querySelectorAll<HTMLMediaElement>("audio, video").forEach((media) => {
+        if (media !== active && !media.paused) media.pause();
+      });
+    };
+    document.addEventListener("play", pauseOtherMedia, true);
+    return () => document.removeEventListener("play", pauseOtherMedia, true);
+  }, []);
+
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const activeRpCharacter = rpCharacters.find((character) => character.id === activeSession.rpCharacterId);
@@ -298,6 +310,7 @@ export function ChatWorkspace() {
         setHistoryLoadError("");
         setSkills(data.skills ?? []);
         const requestedCharacter = new URLSearchParams(window.location.search).get("rpCharacter");
+        const requestedConversation = new URLSearchParams(window.location.search).get("conversation");
         if (data.conversations?.length) {
           if (requestedCharacter && /^[\w-]{1,100}$/.test(requestedCharacter)) {
             const newSession: ChatSession = { id: `session-${crypto.randomUUID()}`, title: "New roleplay", updatedAt: "Just now", mode: "rp", modeIsolated: true, rpCharacterId: requestedCharacter, messages: [] };
@@ -312,7 +325,11 @@ export function ChatWorkspace() {
               const pending = pendingId ? current.find((session) => session.id === pendingId && !restored.some((saved) => saved.id === pendingId)) : undefined;
               return [...(pending ? [pending] : []), ...restored];
             });
-            setActiveSessionId(pendingId && !restored.some((session) => session.id === pendingId) ? pendingId : data.conversations[0].id);
+            const requestedSession = requestedConversation && /^[\w-]{1,100}$/.test(requestedConversation)
+              ? restored.find((session) => session.id === requestedConversation)
+              : undefined;
+            setActiveSessionId(requestedSession?.id ?? (pendingId && !restored.some((session) => session.id === pendingId) ? pendingId : data.conversations[0].id));
+            if (requestedSession) window.history.replaceState({}, "", "/");
             if (restored.some((session) => session.id === pendingId)) pendingRpSessionIdRef.current = null;
           }
         } else if (requestedCharacter && /^[\w-]{1,100}$/.test(requestedCharacter)) {

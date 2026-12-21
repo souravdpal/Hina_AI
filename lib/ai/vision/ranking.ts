@@ -100,6 +100,7 @@ export function rankVisionResults(
   spec: ImageQuerySpec,
   weightsOverride: Partial<VisionRankingWeights> = {},
   feedback?: VisionFeedbackProfile,
+  options: { requireIntentMatch?: boolean } = {},
 ) {
   const weights: VisionRankingWeights = {
     semantic: weightsOverride.semantic ?? DEFAULT_RANKING_WEIGHTS.semantic,
@@ -142,9 +143,17 @@ export function rankVisionResults(
       return [];
     }
 
-    // Hard semantic gate
-    const semanticEval = evaluateSemanticRelevance(result, spec);
-    if (semanticEval.rejectReason || semanticEval.semanticScore < 0.45) {
+    // Semantic gate (soft-scored candidates below 0.45 are kept in a reserve pool
+    // only when strict filtering yields fewer than 2 results for a niche query)
+    const semanticEval = evaluateSemanticRelevance(result, spec, options);
+    if (semanticEval.rejectReason && /excluded|unsafe|adult|nsfw|watermark/i.test(semanticEval.rejectReason)) {
+      rejected.push({
+        id: result.id,
+        reason: semanticEval.rejectReason,
+      });
+      return [];
+    }
+    if (semanticEval.semanticScore < 0.25) {
       rejected.push({
         id: result.id,
         reason: semanticEval.rejectReason || "semantic relevance below threshold",
@@ -211,5 +220,8 @@ export function rankVisionResults(
       (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0),
   );
 
-  return { results: ranked, rejected, weights };
+  const strict = ranked.filter((item) => (item.scoreBreakdown?.semantic ?? 0) >= 0.45);
+  const finalResults = strict.length >= 2 ? strict : ranked;
+
+  return { results: finalResults, rejected, weights };
 }

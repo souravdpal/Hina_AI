@@ -392,21 +392,33 @@ export async function validateCandidateBatch(
     while (cursor < toProbe.length) {
       const idx = cursor++;
       const item = toProbe[idx];
-      const probe = await fetchAndValidateImage(item.imageUrl, {
+      const probeUrl = item.thumbnailUrl || item.imageUrl;
+      let inspectedUrl = probeUrl;
+      let probe = await fetchAndValidateImage(probeUrl, {
         referer: item.url,
         fetchFn: options.fetchFn,
         lookupFn: options.lookupFn,
         keepBytes: Boolean(options.onBytes),
         timeoutMs: 4500,
       });
+      if (!probe.ok && probeUrl !== item.imageUrl) {
+        inspectedUrl = item.imageUrl;
+        probe = await fetchAndValidateImage(item.imageUrl, {
+          referer: item.url,
+          fetchFn: options.fetchFn,
+          lookupFn: options.lookupFn,
+          keepBytes: Boolean(options.onBytes),
+          timeoutMs: 4500,
+        });
+      }
 
       if (!probe.ok) {
         rejected.push({ id: item.id, reason: probe.reason || "Broken image response" });
         continue;
       }
 
-      const finalWidth = probe.width ?? item.width;
-      const finalHeight = probe.height ?? item.height;
+      const finalWidth = item.width ?? (inspectedUrl === item.imageUrl ? probe.width : undefined);
+      const finalHeight = item.height ?? (inspectedUrl === item.imageUrl ? probe.height : undefined);
       const resCheck = validateResolutionAgainstSpec(finalWidth, finalHeight, spec);
       if (!resCheck.ok) {
         rejected.push({ id: item.id, reason: resCheck.reason! });

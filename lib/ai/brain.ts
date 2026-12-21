@@ -28,6 +28,7 @@ import { getLatestVisionSearchSession, linkVisionSearchToMessage, visionResultsF
 import type { VisionSearchSession } from "./vision/types";
 import type { ChatSearchResults, ChatStreamEvent, SkillGuiArtifact } from "@/interface/chat";
 import { inputDirectory, isUploadedFileId, type UploadedInputFile } from "@/lib/files/user-input";
+import { fetchProviderWithRetry } from "./provider-retry";
 
 type ChatMessage = {
   role: "system" | "user" | "assistant" | "tool";
@@ -382,8 +383,11 @@ function stripInlineImageMarkup(raw: string, hasGallery: boolean): string {
     });
 
   if (hasGallery) {
-    // Strip Markdown image embeds when Hina Vision already renders the gallery
-    text = text.replace(/!\[[^\]]*\]\([^)]+\)/g, "");
+    // Strip Markdown image embeds and any empty bullet lines they leave behind
+    text = text
+      .replace(/^\s*(?:[-*•]|\d+\.)\s*!\[[^\]]*\]\([^)]+\).*$/gm, "")
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+      .replace(/^\s*(?:[-*•]|\d+\.)\s*$/gm, "");
     // Drop Markdown tables whose preview column only held stripped images/links
     const lines = text.split("\n");
     const hasEmptyPreviewTable = lines.some((line) => /^\|\s*\d+\s*\|\s*\|\s*/.test(line));
@@ -421,7 +425,7 @@ function containsLeakedPlanning(raw: string) {
   return markers.filter((marker) => marker.test(raw)).length >= 2 || /\[output\]/i.test(raw);
 }
 
-async function callModel(baseUrl: string, apiKey: string, payload: Record<string, unknown>, signal?: AbortSignal) {
+async function callModel(baseUrl: string, apiKey: string, payload: Record<string, unknown>, signal?: AbortSignal, onRetry?: (delayMs: number, attempt: number) => void) {
   const normalizedUrl = baseUrl.replace(/\/$/, "");
   const endpoint = /\/chat\/completions$/i.test(normalizedUrl)
     ? normalizedUrl
@@ -445,7 +449,7 @@ async function callModel(baseUrl: string, apiKey: string, payload: Record<string
 
   let requestPayload = { ...payload };
   for (let attempt = 0; attempt < 3; attempt++) {
-    const response = await send(requestPayload);
+    const response = await fetchProviderWithRetry(() => send(requestPayload), { signal, onRetry });
     if (response.ok) return (await response.json()) as ChatCompletionResponse;
 
     const errorBody = await response.text();
@@ -519,11 +523,11 @@ async function runModelTool(
       ? understandImageRequest(userRequest, previousVision, visionContext?.history)
       : undefined;
     const resolvedQuery = kind === "images"
-      ? (understood?.subject ? userRequest : groundImageQuery(userRequest, proposedQuery))
+      ? (imageSearchAnchor(proposedQuery) && !isImageFollowup(userRequest) ? proposedQuery : (understood?.subject ? userRequest : groundImageQuery(userRequest, proposedQuery)))
       : proposedQuery;
     const directImageRequest = /\b(?:show|find|search\s+for|get|send|give\s+me|pull\s+up|open|more)\b.{0,80}\b(?:images?|photos?|pictures?|pics?|ones?|portrait|candid|photoshoot|professional)\b|\b(?:images?|photos?|pictures?|pics?)\b.{0,80}\b(?:of|for|show|find|search)\b/i.test(userRequest);
     const hasSubject = Boolean(understood?.subject || imageSearchAnchor(resolvedQuery));
-    if (kind === "images" && (!hasSubject || (!imageSearchAnchor(userRequest) && !directImageRequest && !isImageFollowup(userRequest)))) {
+    if (kind === "images" && !hasSubject && !imageSearchAnchor(proposedQuery)) {
       onEvent?.({ type: "tool_result", id: toolCall.id, tool: "web_search", label: "Skipped image search without a clear subject", status: "complete" });
       return JSON.stringify({ error: "Only search images when the current user message names a concrete visual subject, asks for images, or refines/continues an active image search." });
     }
@@ -1002,7 +1006,7 @@ export async function generateAIResponse(input: {
     visualExplainerSkill?.instructions ? `Visual-explainer skill instructions:\n${visualExplainerSkill.instructions}` : "",
     "When a listed skill matches the task, call get_skills with its skill_name to load its full instructions before acting unless that skill's instructions are already included in this system message. For casual conversation, do not interrupt the flow with a skill call. If asked what skills are available, call get_skills without skill_name and describe the returned list naturally.",
     "For research that needs detail from a specific result, use the web skill's fetch_site with that URL and a focused question; summarize its selected extracts instead of asking it to return an entire page.",
-    "Image search rule: search images only when the current user message names a concrete subject or directly asks for images of a concrete subject. Never search for conversational fillers like 'yes', 'so much', or 'guess', and do not infer an image search from the assistant's previous message alone. For a direct image request using a pronoun, resolve it to the current conversation's subject before searching.",
+    "Image search rule: in visual conversations (appearance, outfits, clothes, red carpet, hairstyles, celebrities, movies, places, cars, food, decor, products, design), proactively call web_search(kind=\"images\", image_count=3) — even when the user does not say \"show images\" — and resolve pronouns like her/him/she/it from recent conversation turns to the exact subject (e.g. \"her clothes\" -> \"Ana de Armas street style outfit\"). Skip only pure fillers like \"yes\", \"ok\", \"lol\", or abstract coding/math.",
     visualIntent === "interactive"
       ? `The user asked for an interactive quiz or choice. Call ${visualToolNames.interactive} now to present a compact JSX quiz, choice, or exercise; wait for the answer and then explain it in chat.`
       : visualIntent === "chart"
@@ -1016,7 +1020,7 @@ export async function generateAIResponse(input: {
     "YouTube & video intent: Use your own judgment to call music-videos.search_youtube_videos proactively whenever real YouTube videos would help answer the user—tutorials, courses, walkthroughs, demos, talks, reviews, coding guides, comparisons, or channel recommendations—even if the user did not explicitly command a YouTube search. Never tell the user to \"search on YT\" yourself or put placeholder search queries in a table when you can fetch and display real interactive video cards right now. Use music-videos.search_music or search_music_videos for songs and music videos, and web.search_videos as a fallback if music-videos returns no useful results. When the user gives a YouTube URL and asks to play it, use player.play_video to open it in the local in-chat player; Play in Hina on music-videos cards uses that same local player. Never replace a failed local playback request with a YouTube iframe or pretend playback started; state the actual player error.",
     "Local video startup is asynchronous: player.play_video returns state=preparing as soon as the in-chat player opens, while yt-dlp resolves the stream in the background. Say it is preparing, without promising the source will work or implying playback has started. The player reports success or the exact failure when stream preparation completes.",
     "You can make multiple tool calls across rounds. Read each tool result, then decide whether another tool is needed before answering. Never expose hidden chain-of-thought; brief user-visible action updates are handled separately.",
-    `In every chat mode, show a small inline image gallery when the user's main subject is a recognizable person, place, animal, product, artwork, or other visual thing and they are discussing or reacting to that subject. This includes casual comments about appearance or favorites. Skip passing mentions, abstract topics, routine coding, and cases where images add nothing. Keep the exact subject in image queries and never substitute a similar person. ${automaticImageGalleryShown ? `An inline gallery of ${automaticImageSubject || imageSearchSubject} is already attached to this reply; do not search for duplicate images or create an HTML/JSX card for them.` : "Use the web image-search tool for relevant subjects; its results render directly in the chat gallery, without an HTML/JSX wrapper. Never output raw HTML tags (<img>, <a>, <table>), Markdown image embeds ([...]), or tables of image/thumbnail URLs in your reply—Hina Vision renders the interactive gallery automatically."}`,
+    `In every chat mode, show a small inline image gallery when the user's main subject is a recognizable person, place, animal, product, artwork, or other visual thing and they are discussing or reacting to that subject. This includes casual comments about appearance or favorites. Skip passing mentions, abstract topics, routine coding, and cases where images add nothing. Keep the exact subject in image queries and never substitute a similar person. ${automaticImageGalleryShown ? `An inline gallery of ${automaticImageSubject || imageSearchSubject} is already attached to this reply; do not search for duplicate images or create an HTML/JSX card for them.` : "Use the web image-search tool for relevant subjects; its results render directly in the chat gallery, without an HTML/JSX wrapper. You can optionally control layout and size with one self-closing tag: <hina-gallery layout='hero|row|grid|carousel|masonry' ratio='auto|16:9|4:3|1:1|3:4|4:5|9:16' size='compact|medium|large' captions='below|overlay|none' /> (use row/compact for 2-3 casual chat pics, 4:5 for outfits/portraits, hero/16:9 for desktop wallpapers, carousel for 6+ browsing, masonry for mixed ratios). Never output raw HTML tags (<img>, <a>, <table>), Markdown image embeds ([...]), or tables of image/thumbnail URLs in your reply—Hina Vision renders the interactive gallery automatically."}`,
     "If web_search returns an error, explain the actual error briefly and do not invent a technical explanation or tell the user to search manually unless they ask for alternatives.",
     mode === "rp" ? "Do not interrupt a roleplay scene with general web research unless the user asks. The image-gallery rule still applies when the user pauses the scene to talk about a real person or visual subject." : "Use web_search when current information, verification, or sources would help. Cite returned URLs accurately.",
     memories ? `Background facts from this mode (use naturally; do not announce their source):\n${memories}` : "",
@@ -1105,7 +1109,10 @@ export async function generateAIResponse(input: {
           : round === 0 && visualIntent && visualExplainerSkill?.executable && skillToolTargets.has(visualToolName)
             ? { type: "function", function: { name: visualToolName } }
             : "auto",
-    }, input.signal);
+    }, input.signal, (delayMs, attempt) => {
+      const seconds = Math.max(1, Math.ceil(delayMs / 1000));
+      input.onEvent?.({ type: "status", message: `The model provider is rate limiting Hina. Waiting ${seconds}s before retry ${attempt}…` });
+    });
     const answer = result.choices[0]?.message;
     if (!answer) break;
     if (!answer.tool_calls?.length) {

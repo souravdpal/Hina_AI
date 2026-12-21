@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { getSettings } from "@/lib/setting/settings";
+import { fetchProviderWithRetry } from "@/lib/ai/provider-retry";
 
 async function getVoiceCacheDirectory(relativeFolder: string) {
   const normalized = relativeFolder.trim() || "voices";
@@ -138,7 +139,7 @@ export async function POST(request: Request) {
     if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey.trim())) {
       return NextResponse.json({ error: "The speech API key contains unsupported characters. Re-enter the key in Settings." }, { status: 400 });
     }
-    const response = await fetch(url, {
+    const response = await fetchProviderWithRetry(() => fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -152,7 +153,7 @@ export async function POST(request: Request) {
         speed,
       }),
       signal: AbortSignal.timeout(60000),
-    });
+    }), { signal: request.signal, maxWaitMs: 90_000 });
     if (!response.ok) {
       const detail = (await response.text()).slice(0, 500);
       return NextResponse.json({ error: `Speech provider returned ${response.status}: ${detail || response.statusText}` }, { status: 502 });

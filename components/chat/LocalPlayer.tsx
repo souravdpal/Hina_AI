@@ -992,7 +992,13 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
           setVolume(event.currentTarget.volume);
           setMuted(event.currentTarget.muted);
         }}
-        onPlay={() => { setPlaying(true); setEnded(false); setBlocked(false); bumpControlsVisibility(); }}
+        onPlay={() => {
+          setPlaying(true);
+          setEnded(false);
+          setBlocked(false);
+          bumpControlsVisibility();
+          frameRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }}
         onPause={() => {
           setPlaying(false);
           setBuffering(false);

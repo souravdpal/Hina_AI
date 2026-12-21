@@ -1,3 +1,4 @@
+import { fetchProviderWithRetry } from "../provider-retry";
 import { createHash } from "node:crypto";
 import { expandImageQueries } from "./query_expansion";
 import type { ImageCategory, ImageOrientation, ImageQuerySpec, VisionIntentAction, VisionSearchSession } from "./types";
@@ -28,11 +29,24 @@ const STYLE_TERMS = [
   "official",
   "minimalist",
   "street style",
+  "streetwear",
+  "casual",
+  "everyday",
+  "normal clothes",
+  "daily wear",
+  "outfit",
+  "outfits",
+  "clothes",
+  "clothing",
+  "old hollywood",
+  "gothic",
+  "bohemian",
+  "country",
   "glamour",
   "press",
 ];
 
-const VISUAL_ATTR_RE = /\b(?:smiling|laughing|blonde|brunette|dark hair|redhead|outdoors|indoors|natural light|golden hour|evening|sunglasses|suit|gown|dress|casual|formal|dramatic lighting|soft light|monochrome|black and white|close[- ]up|full[- ]body)\b/gi;
+const VISUAL_ATTR_RE = /\b(?:smiling|laughing|blonde|brunette|dark hair|redhead|outdoors|indoors|natural light|golden hour|evening|sunglasses|suit|gown|dress|casual|formal|dramatic lighting|soft light|monochrome|black and white|close[- ]up|full[- ]body|normal clothes|everyday wear|daily wear|streetwear|outfits?|clothes|clothing)\b/gi;
 
 const ORDINAL_WORDS_RE = /\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth)\b/i;
 const NUMERIC_ORDINAL_TOKEN_RE = /^\d+(?:st|nd|rd|th)$/i;
@@ -119,7 +133,7 @@ function chooseCategory(text: string): ImageCategory {
   if (/\b(?:editorial|fashion|vogue|elle|harpers)\b/i.test(text)) return "editorial";
   if (/\b(?:event|premiere|red carpet|concert|gala|oscars|festival)\b/i.test(text)) return "event";
   if (/\b(?:portrait|portraits)\b/i.test(text)) return "portrait";
-  if (/\b(?:lifestyle|daily|casual)\b/i.test(text)) return "lifestyle";
+  if (/\b(?:lifestyle|daily|casual|everyday|normal clothes|streetwear|outfits?|clothes|clothing)\b/i.test(text)) return "lifestyle";
   if (/\b(?:landscape|mountain|forest|ocean|nature|sunset|wildlife)\b/i.test(text)) return "nature";
   if (/\b(?:architecture|building|interior|cityscape|skyline)\b/i.test(text)) return "architecture";
   if (/\b(?:product|sneaker|watch|camera|bottle|mockup)\b/i.test(text)) return "product";
@@ -176,8 +190,8 @@ export function extractSubject(text: string) {
     .replace(/\b\d{1,3}(?:st|nd|rd|th)\b/gi, " ")
     .replace(/\b\d{1,3}\b(?!\s*[x×]\s*\d)/gi, " ")
     .replace(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|last|final|one|ones|image|result|photo|picture|pic|pics|photos|pictures|images|set|gallery|collection|batch)\b/gi, " ")
-    .replace(/\b(?:professional|studio|candid|portrait|portraits|photoshoot|photo shoot|editorial|fashion|headshot|red carpet|event|premiere|lifestyle|close ?up|full body|smiling|black and white|monochrome|vintage|cinematic|official|natural|4k|hd|uhd|high resolution|high quality|vertical|horizontal|landscape|square|tall|wide|vibe|style|similar|same)\b/gi, " ")
-    .replace(/\b(?:her|hers|she|him|his|he|them|their|theirs|they|it|its|this|that|these|those|just|only|me|you|my|your|the)\b/gi, " ")
+    .replace(/\b(?:professional|studio|candid|portrait|portraits|photoshoot|photo shoot|editorial|fashion|headshot|red carpet|event|premiere|lifestyle|close ?up|full body|smiling|black and white|monochrome|vintage|cinematic|official|natural|4k|hd|uhd|high resolution|high quality|vertical|horizontal|landscape|square|tall|wide|vibe|style|similar|same|casual|everyday|normal|clothes|clothing|outfit|outfits|streetwear|daily wear|old hollywood|gothic|bohemian|country|formal|wearing|wear|dress|dressed|look|looks)\b/gi, " ")
+    .replace(/\b(?:i|love|also|really|think|her|hers|she|him|his|he|them|their|theirs|they|it|its|this|that|these|those|just|only|me|you|my|your|the)\b/gi, " ")
     .replace(/[.,!?;:()[\]{}#"]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -242,6 +256,7 @@ function detectAction(request: string, previous?: VisionSearchSession, targetInd
     || (PRONOUN_RE.test(lower) && !extractedSubject)
     || (!extractedSubject && chooseCategory(lower) !== "general")
     || (!extractedSubject && STYLE_TERMS.some((style) => lower.includes(style)))
+    || (PRONOUN_RE.test(lower) && /\b(?:clothes|clothing|outfits?|wearing|wear|looks?|style|casual|everyday|normal|streetwear|fashion|gothic|bohemian|country|vintage|formal)\b/i.test(lower))
   )) {
     return "refine";
   }
@@ -250,7 +265,7 @@ function detectAction(request: string, previous?: VisionSearchSession, targetInd
 }
 
 export function isImageFollowup(request: string) {
-  return /\b(?:more|another|again|her|hers|she|him|his|he|their|them|those|these|same|different|professional|candid|portrait|photoshoot|photo shoot|editorial|like|similar|open|show|view|save|favorite|favourite|bookmark|hide|remove|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d{1,3}(?:st|nd|rd|th))\b|#\d{1,3}\b/i.test(request);
+  return /\b(?:more|another|again|her|hers|she|him|his|he|their|them|those|these|same|different|professional|candid|portrait|photoshoot|photo shoot|editorial|like|similar|open|show|view|save|favorite|favourite|bookmark|hide|remove|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|casual|everyday|normal clothes|clothes|clothing|outfits?|streetwear|old hollywood|gothic|bohemian|country|\d{1,3}(?:st|nd|rd|th))\b|#\d{1,3}\b/i.test(request);
 }
 
 export function understandImageRequest(
@@ -404,7 +419,7 @@ export async function understandImageRequestWithLLM(
       ? `Previous search subject="${options.previous.spec.subject}", category="${options.previous.spec.category}", results=${options.previous.results.slice(0, 5).map((r, i) => `[${i + 1}] ${r.title.slice(0, 80)}`).join("; ")}`
       : "None";
 
-    const response = await fetch(endpoint, {
+    const response = await fetchProviderWithRetry(() => fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${options.apiKey}` },
       signal: AbortSignal.timeout(8_000),
@@ -424,7 +439,7 @@ export async function understandImageRequestWithLLM(
           },
         ],
       }),
-    });
+    }), { maxWaitMs: 90_000 });
     if (!response.ok) return baseline;
     const payload = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
     const content = payload.choices?.[0]?.message?.content;

@@ -7,7 +7,7 @@ const CATEGORY_EXPANSIONS: Record<ImageCategory, string[]> = {
   professional: ["professional portrait", "studio headshot"],
   event: ["red carpet", "public appearance event"],
   editorial: ["editorial photography", "magazine shoot"],
-  lifestyle: ["lifestyle photography", "natural light"],
+  lifestyle: ["casual outfit street style", "everyday clothing candid"],
   nature: ["nature photography", "landscape high resolution"],
   architecture: ["architecture photography", "architectural view"],
   product: ["product photography", "studio shot"],
@@ -24,6 +24,18 @@ const TITLE_NOISE_WORDS = new Set([
   "high", "resolution", "size", "jpg", "jpeg", "png", "webp", "gif", "com", "org", "net", "www",
   "http", "https", "html", "php", "pin", "pinterest",
 ]);
+
+function distinctPhrases(values: string[]) {
+  const unique = [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+  return unique.filter((value) => {
+    const words = value.toLowerCase().split(/\s+/).filter(Boolean);
+    return !unique.some((other) => {
+      if (other === value) return false;
+      const otherWords = new Set(other.toLowerCase().split(/\s+/).filter(Boolean));
+      return words.length < otherWords.size && words.every((word) => otherWords.has(word));
+    });
+  });
+}
 
 function extractSelectedTitleTokens(selectedTitle: string, subject: string): string[] {
   const subjectTokens = new Set(
@@ -86,9 +98,9 @@ export function expandImageQueries(spec: Omit<ImageQuerySpec, "queries"> & { sel
   if (!subject) return [];
 
   const categoryPhrases = CATEGORY_EXPANSIONS[spec.category] ?? CATEGORY_EXPANSIONS.general;
-  const styles = spec.style.filter((item) => !subject.toLowerCase().includes(item.toLowerCase()));
-  const attrs = spec.visualAttributes.filter((item) => !subject.toLowerCase().includes(item.toLowerCase()));
-  const qualifierSlice = [...styles.slice(0, 3), ...attrs.slice(0, 2)].join(" ").trim();
+  const styles = distinctPhrases(spec.style.filter((item) => !subject.toLowerCase().includes(item.toLowerCase())));
+  const attrs = distinctPhrases(spec.visualAttributes.filter((item) => !subject.toLowerCase().includes(item.toLowerCase())));
+  const qualifierSlice = distinctPhrases([...styles.slice(0, 3), ...attrs.slice(0, 2)]).join(" ").trim();
 
   const candidates: string[] = [];
 

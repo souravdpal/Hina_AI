@@ -1,3 +1,5 @@
+import { fetchProviderWithRetry } from "./provider-retry";
+
 export interface TurnIntentPlan {
   needsShell: boolean;
   needsFiles: boolean;
@@ -77,7 +79,7 @@ export async function decideTurnCapabilities(input: {
       .map((m) => `${m.role}: ${m.content.slice(0, 220)}`)
       .join("\n");
 
-    const response = await fetch(normalizeEndpoint(url), {
+    const response = await fetchProviderWithRetry(() => fetch(normalizeEndpoint(url), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -119,7 +121,7 @@ export async function decideTurnCapabilities(input: {
           },
         ],
       }),
-    });
+    }), { maxWaitMs: 60_000 });
 
     if (!response.ok) return AUTO_PLAN;
     const data = (await response.json()) as {
