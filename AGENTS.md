@@ -1,3 +1,14 @@
+## Repository guide
+
+- Read `project.md` for the architecture map, runtime boundaries, and contributor invariants. Read `skills/README.md` before changing Python skills or GUI artifacts.
+- This project uses Next.js 16.5.1. Before a Next.js-specific code change, read the relevant installed guide under `node_modules/next/dist/docs/` and follow its current conventions.
+- Preserve authentication and database-level user ownership checks. Browser-side filtering is not authorization. Chat history and memories are scoped by user, mode, and where relevant RP character.
+- When changing chat streaming, update the shared `interface/` contract, server event emission, browser parsing, and rendering in the same change.
+- Python skill modules are trusted server-side code. Keep `skill.md` function contracts in sync with Python signatures and keep stdout clear for the bridge protocol.
+- Keep local credentials, `data/`, generated files, uploads, logs, and databases out of commits. Use only sanitized environment examples.
+- Do not add or run tests unless the user asks. Do not claim a change is verified unless you performed the relevant check.
+- Keep `README.md`, `project.md`, and this file aligned with the actual scripts and repository behavior when those change.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

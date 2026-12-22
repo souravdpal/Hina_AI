@@ -1,110 +1,124 @@
 # Hina v6
 
-Hina is a self-hosted, mode-aware chat app built with Next.js. It supports streamed AI conversations, configurable model and search providers, Python skills, Vision image galleries, local video playback, voice, chess, strict RP memory isolation, and a read-only + risk-gated local PC bridge. Chat accounts, settings, and conversation data are stored locally.
+Hina is a self-hosted AI chat workspace. Run it on your own machine or server, connect an OpenAI-compatible chat model, and use the same workspace for coding, role-play, live research, multi-step tasks, chess, files, search, voice, and media.
 
-## What's new in v6
+Hina does not include a model or provider account. You configure model endpoints and keys in **Settings**. The app stores accounts, settings, conversations, memories, vision history, and user files on the Hina host.
 
-### Local PC Bridge & Inline Chat Gallery
-- **My PC (Read-Only) Explorer**: Browse, preview, and search configured folders (`Settings → Read-only host paths`) directly from the header `•••` menu. Sensitive paths (`.ssh`, `.gnupg`, `.aws`, `.env`, keys, credentials) are blocked automatically.
-- **Smart File Search**: Skips hidden dot-directories, prioritizes user media folders (`Downloads`, `Pictures`, `Videos`, `Desktop`, `Documents`), supports multi-word queries, and sorts media newest-first.
-- **Inline Media Rendering**: Local images found by `search_pc_files` / `list_pc_files` render directly inside Hina's **VisionGallery** (hero view, horizontal thumbnail strip, lightbox), and videos render as inline playable cards streamed via `/api/pc/stream` with HTTP Range support.
+## What Hina can do
 
-### Risk-Based Host Command Approval (White / Yellow / Red)
-Commands executed on the host PC through `run_pc_command` and `POST /api/pc/exec` are classified before execution and surfaced through Hina's interactive **PermissionCard**:
-- **White (`low` — Read / Safe)**: Allowlisted inspection commands (`ls`, `find`, `grep`, `cat`, `head`, `tail`, `wc`, `du`, `df`, `uname`, `free`, `ps`, `pwd`, `whoami`, `date`, `file`, `stat`, `printenv`, read-only `git`) run immediately.
-- **Yellow (`medium` — Caution / Modify)**: Commands that change files or desktop settings (e.g. `gsettings`, `feh`, `cp`, `mv`, `mkdir`) pause and show a yellow **Allow & run / Deny** card in chat with live exit code and stdout/stderr output once approved.
-- **Red (`high` — High Risk / Destructive)**: Commands involving `rm`, `sudo`, `dd`, `kill`, `systemctl`, pipe-to-shell, or system-path writes display a red warning **Allow & run / Deny** card requiring explicit approval.
-- Host desktop environment (`$XDG_CURRENT_DESKTOP`) is passed to the tool response so Hina can use concise one-line shell commands instead of long inline scripts.
+### Chat modes and memory
 
-### Vision, Video & Music
-- **Hina Vision Galleries**: Obsidian-glass hero layout with a scrollable horizontal thumbnail strip, fuzzy anchor matching, wallpaper query support, streaming-safe tag parsing, and portal-based image lightboxes.
-- **Local Video Player**: Upgraded HLS pipeline with 6-second segments, sliding-window `.ts` eviction, 64 KB HTTP Range passthrough on `/stream/`, and frame-accurate `libx264 -preset ultrafast -tune zerolatency` transcoding.
-- **YouTube & Music**: Resilient decision-model fallback routing for video queries and a `TrackListCard` UI for music result lists (refresh suggestions, inline search, and stop controls).
+- **Coding** for coding, debugging, file work, and technical explanations.
+- **Agentic** for multi-step requests, plans, tool use, and progress updates.
+- **Live** for current information and source-backed answers using web search.
+- **RP** for role-play and story writing with saved characters and character-scoped continuity.
+- **Chess** for games on an interactive board. Stockfish is optional and provides engine moves when installed.
 
-### Memory Isolation & UI/UX
-- **Strict Mode & RP Memory Isolation**: `long_term_memories` are scoped by `(user_id, mode, rp_character_id)` with `list_long_term_memory` and `delete_long_term_memory` support and cross-mode blocking in RP mode.
-- **Obsidian / Frost Glass UI**: Collapsible `•••` header menu (Search, Voice call, Skill Lab, Characters, My PC, Export `.md`, Light/Dark mode, Settings), compact mobile-friendly mode selector, RP Quick Bar in chat input, custom Font Settings panel, mobile `100dvh` polish, and Markdown chat export.
+Conversations belong to the signed-in account. Memories are scoped by mode and, for role-play, by character. Cross-mode context can be requested for an individual message.
+
+### Tools, files, and interactive results
+
+- Chat can call built-in tools and Python skills for web search, image search, file operations, charts, media, and other tasks. Skills are discovered from `skills/`; the Skill Lab at `/skills` runs a skill function without making a model call.
+- Attach files to chats. Hina stores uploads per user and can use the `manage-files` skill to inspect, edit, and export working copies. The skill may use Docker or Bubblewrap isolation depending on the host setup.
+- Skills can send progress and render image, video, player, link, download, terminal, diff, chart, HTML preview, safe interactive form, and chess artifacts in chat.
+- Export chat as Markdown. The workspace also includes search, a responsive sidebar, light/dark themes, and configurable typography.
+
+### Vision, voice, and media
+
+- Search images across configured providers and browse results in the Vision gallery. Save or reject results to tune future ranking. Image generation uses a separately configured provider.
+- Use text-to-speech and audio transcription through configured compatible endpoints, or select browser speech output where available.
+- Play supported video sources in chat. YouTube resolution uses `yt-dlp`; set an absolute local cache directory in Settings. YouTube Music and learning skills can search tracks, videos, or transcripts.
+
+### Optional local PC bridge
+
+Configure host folders in **Settings → Read-only host paths** to browse files and preview supported images, audio, video, PDFs, and text. Hina also has host-command tools with low, medium, and high risk classification and interactive approval for commands outside the read-only allowlist.
+
+Host command approval is a user confirmation step, not an operating-system sandbox. Approved commands run on the Hina host with the app process's operating-system access. Only enable this feature on a machine and account you trust.
 
 ## Requirements
 
-- Node.js compatible with Next.js 16
-- npm
-- Python 3 for executable skills
-- Optional: `ffmpeg` for local video playback, Stockfish for chess, and `requirements.txt` packages for Python skills
+- Node.js 22 and npm (the production Docker image uses Node 22).
+- Python 3 and pip for Python skills.
+- `cloudflared` if you want to use `hina.sh`, which starts a public Cloudflare Quick Tunnel along with the app.
+- Optional: Stockfish for chess engine play; `yt-dlp`'s supported JavaScript runtime (such as Deno) for some YouTube playback flows; Docker or Bubblewrap for stronger isolation of file-workspace tasks.
 
-## Run locally
+## Install and run locally
+
+From the repository root:
+
 ```bash
-./hina.sh run
-```
-
-Open the address printed by the runner (usually <http://localhost:3000>). The SQLite database is stored at `data/app.db`; the `data/` directory contains local app data and is excluded from Git.
-
-The first run installs Node packages, creates `.venv`, installs `requirements.txt`, generates the Prisma client, and applies pending migrations. Later runs check the required tools and Python packages, then reuse completed setup unless the dependency files change.
-
-The runner prefers port `3000`. If that port is occupied or reserved, it selects an available port and prints the address. Set `HINA_PORT` to choose a different preferred port; the selected port is saved for tunnel routing.
-
-## Configure
-
-Sign in and open **Settings** to configure:
-
-* Chat model endpoint, credentials, and optional decision model.
-* Search and image-search providers (or via server environment variables).
-* **Hina Persona** (identity and voice stored per signed-in account).
-* **Read-only host paths** for the Local PC Bridge (e.g. `~/Downloads`, `~/Pictures`, `~/Videos`).
-* **Typography & Fonts** in the Font Settings panel.
-
-Set `JWT_SECRET` (or `AUTH_SECRET`) to a long, random value (32+ characters; `hina.sh` / `hina-live.sh` support 64-char secrets) before exposing the app outside a local development environment. Keep `.env` files, API keys, logs, and database files out of commits.
-
-Install Python skill dependencies into the Python environment used by the app:
-```bash
+npm ci
+python3 -m venv .venv
+. .venv/bin/activate
 python -m pip install -r requirements.txt
+mkdir -p data
+npx prisma generate --schema prisma/schema.prisma
+npx prisma migrate deploy --schema prisma/schema.prisma
+npm run dev
 ```
 
-To use Stockfish, install it separately and ensure the executable is on `PATH`. If needed, set `STOCKFISH_PATH` when starting the app.
+Open <http://localhost:3000>, create an account, then set the chat provider endpoint, model, and API key in **Settings**. The Python environment must be active when running the app if you want Python skills to use the packages installed above.
+
+To run a production build directly:
+
+```bash
+npm run build
+npm run start
+```
+
+### Start Hina with a Cloudflare Quick Tunnel
+
+`hina.sh` accepts `dev` or `prod`; it is not a setup or service-management command. It checks for Node, npm, Python, and `cloudflared`, creates a strong local `AUTH_SECRET` in `.env` when it cannot find one, chooses an available port starting at 3000 (or `HINA_PORT`), starts Hina, then starts the tunnel:
+
+```bash
+./hina.sh dev
+# For a production build:
+npm run build
+./hina.sh prod
+```
+
+Stop both processes with Ctrl+C. A Quick Tunnel URL is public. Hina's sign-in still applies; share the URL only with people you intend to reach.
+
+## Configure optional features
+
+Open **Settings** after signing in to configure the chat model and optional providers. Chat, decision routing, RP, web search, image search/generation, speech, and transcription settings are separate. Provider credentials are stored server-side per account.
+
+- **Authentication:** Set `AUTH_SECRET` or `JWT_SECRET` to at least 32 random characters for any shared or public deployment. Do not use the built-in local fallback for a shared deployment. The tunnel runner creates a secret in `.env` if missing; direct `npm run dev` does not.
+- **Chess:** Install Stockfish and put it on `PATH`, or set `STOCKFISH_PATH` for the server process.
+- **Video:** Set an absolute local cache directory in the Local video player settings. Install `yt-dlp` from `requirements.txt` and a JavaScript runtime supported by the installed `yt-dlp` release.
+- **Host files:** Add only folders you intend Hina to browse. The app process must be able to read those folders.
+- **Python skills:** Install `requirements.txt` into the Python environment used by the server. Skill modules execute on the server, so review code before adding it.
+
+## Docker
+
+The Dockerfile builds a production image and the entrypoint applies pending Prisma migrations to the app data volume before launch. Keep `/app/data` on a persistent volume:
+
+```bash
+docker build -t hina:local .
+docker run --name hina -p 3000:3000 \
+  -v hina-data:/app/data \
+  -e AUTH_SECRET="replace-with-a-random-secret-of-32-characters-or-more" \
+  hina:local
+```
+
+The container runs as an unprivileged user. It does not mount the host home directory or host folders by default; host file browsing therefore needs deliberate mounts and matching settings. Docker networking and mounted folders are controlled by whoever runs the container.
 
 ## Common commands
+
 ```bash
-./hina.sh run               # setup and launch the development server
-./hina.sh build             # build for production
-./hina.sh start             # launch an existing production build
-./hina.sh prod              # build and launch production
-./hina.sh stop              # stop the managed server
-./hina.sh status            # show server status
-./hina.sh logs --follow     # follow the active server log
-./hina.sh logs all          # show recent logs
-./hina.sh shell             # open a shell with .venv activated
-./hina.sh service install   # install and start a systemd user service
-./hina.sh docker up         # build and run the isolated Docker container
-./hina.sh tunnel start      # open a Cloudflare Quick Tunnel
-./hina.sh tunnel link       # print the currently running tunnel URL
-./hina.sh help              # list all commands
-npm run lint                # lint the project
-npx tsc --noEmit            # type-check the project
+npm run dev       # development server
+npm run build     # production build
+npm run start     # serve the production build
+npm run lint      # ESLint
+npx tsc --noEmit  # TypeScript check
 ```
 
-### Service mode
+## Project documentation
 
-`./hina.sh service install` enables Hina for the current user's systemd session. Use `./hina.sh service status`, `./hina.sh service logs --follow`, `./hina.sh service stop`, `./hina.sh service start`, or `./hina.sh service remove` to manage it. To start user services at boot before login, enable systemd lingering for your account with `sudo loginctl enable-linger "$USER"`.
-
-### Docker mode
-
-Docker mode builds Hina into an image and runs it on a bridge network with outbound network access. The container root filesystem and mounted project source are read-only. The database and Next.js cache use writable Docker volumes, and `/tmp` is temporary memory storage. The host home directory, `.env`, and other host folders are not mounted. The app is published on `127.0.0.1` using the preferred port (3000 by default); if it is busy, the next available port is selected. Set `HINA_PORT`, `HINA_BIND`, or `HINA_DOCKER_MEMORY` to adjust these defaults.
-
-Use `./hina.sh docker logs --follow` to inspect container output and `./hina.sh docker remove` to remove the container while keeping its data volumes. `./hina.sh docker up` rebuilds the image and replaces the managed container.
-
-### Cloudflare Tunnel
-
-Install `cloudflared`, set a strong `JWT_SECRET` or `AUTH_SECRET` (at least 32 characters), start Hina, then run `./hina.sh tunnel start` (or use `./hina-live.sh`). The runner prints the Quick Tunnel URL; use `./hina.sh tunnel link` to retrieve the current URL later. In chat, ask Hina for its current tunnel link; the `tunnel-link` skill checks the live process and does not reuse stale URLs. Use `./hina.sh tunnel stop` to close it.
-
-The Quick Tunnel URL is public. Hina's login still applies, but share the URL only with people you intend to reach the app.
-
-## Project notes
-
-* `project.md` is the codebase map and change guide.
-* `skills/README.md` explains how to add Python and instruction-only skills.
-* `AGENTS.md` contains repository-specific instructions.
-* Local uploads, generated files, logs, and the SQLite database belong in ignored runtime paths, not commits.
+- [project.md](project.md) explains architecture, persistence, request flows, debugging entry points, and safe change patterns.
+- [AGENTS.md](AGENTS.md) contains repository instructions for coding agents.
+- [skills/README.md](skills/README.md) explains how to add instruction-only and executable Python skills.
 
 ## License
 
-No license is currently specified. Ask the project owner before reusing or redistributing this code.
+Hina is licensed under the MIT License. See [LICENSE](LICENSE).
