@@ -88,11 +88,85 @@ export function ChatInput({
   };
 
   return (
-    <div className="shrink-0 bg-gradient-to-t from-white via-white/95 to-transparent px-3 pt-1.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] dark:from-[#131314] dark:via-[#131314]/95 dark:to-transparent sm:px-5">
-      {suggestions.length > 0 && <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center gap-1.5 overflow-x-auto pb-0.5 chat-scroll" aria-label="Suggested follow-up prompts">
+    <div className="shrink-0 hina-composer-fade px-3 pt-3 pb-[max(0.65rem,env(safe-area-inset-bottom))] sm:px-5">
+      {suggestions.length > 0 && <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center gap-1.5 overflow-x-auto pb-0.5 hina-no-scrollbar" aria-label="Suggested follow-up prompts">
         <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-zinc-400">Try next</span>
-        {suggestions.map((suggestion) => <button key={suggestion} type="button" onClick={() => onSuggestionSelect(suggestion)} className="shrink-0 rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-[11px] text-zinc-600 transition hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-violet-500/50 dark:hover:bg-violet-500/10 dark:hover:text-violet-200">{suggestion}</button>)}
+        {suggestions.map((suggestion) => <button key={suggestion} type="button" onClick={() => onSuggestionSelect(suggestion)} className="hina-chip shrink-0 rounded-full px-3.5 py-1.5 text-[11px] font-medium">{suggestion}</button>)}
       </div>}
+      {activeMode === "rp" && (
+        <div className="mx-auto mb-1.5 flex w-full max-w-3xl items-center gap-1.5 overflow-x-auto pb-0.5 hina-no-scrollbar" aria-label="Roleplay formatting tools">
+          <button
+            type="button"
+            onClick={() => {
+              const el = textareaRef.current;
+              const start = el?.selectionStart ?? value.length;
+              const end = el?.selectionEnd ?? value.length;
+              const sel = value.slice(start, end);
+              const next = `${value.slice(0, start)}**${sel}**${value.slice(end)}`;
+              onChange(next);
+              requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(start + 2, start + 2 + sel.length); });
+            }}
+            title="Wrap text as a scenario or action beat (**...**)"
+            className="hina-chip shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium"
+          >
+            <span className="opacity-60">**</span> Scenario
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const el = textareaRef.current;
+              const prefix = value.length === 0 || value.endsWith("\n") ? "" : "\n";
+              const next = `${value}${prefix}# `;
+              onChange(next);
+              requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(next.length, next.length); });
+            }}
+            title="Director instruction (# time skip, rename, scene change)"
+            className="hina-chip shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium"
+          >
+            <span className="text-violet-400">#</span> Instruct
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const el = textareaRef.current;
+              const start = el?.selectionStart ?? value.length;
+              const end = el?.selectionEnd ?? value.length;
+              const sel = value.slice(start, end);
+              const next = `${value.slice(0, start)}"${sel}"${value.slice(end)}`;
+              onChange(next);
+              requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(start + 1, start + 1 + sel.length); });
+            }}
+            title="Spoken dialogue"
+            className="hina-chip shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium"
+          >
+            <span className="opacity-60">"</span> Dialogue
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const el = textareaRef.current;
+              const next = `${value ? value + "\n" : ""}# Time skip: a few days later. `;
+              onChange(next);
+              requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(next.length, next.length); });
+            }}
+            className="hina-chip shrink-0 rounded-full px-2.5 py-1 text-[11px] opacity-80 hover:opacity-100"
+          >
+            +Few days
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const el = textareaRef.current;
+              const next = `${value ? value + "\n" : ""}# Time skip: 1 year later. `;
+              onChange(next);
+              requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(next.length, next.length); });
+            }}
+            className="hina-chip shrink-0 rounded-full px-2.5 py-1 text-[11px] opacity-80 hover:opacity-100"
+          >
+            +1 year
+          </button>
+        </div>
+      )}
       <form onSubmit={handleSubmit} className="relative mx-auto w-full max-w-3xl">
         <input
           ref={fileInputRef}
@@ -113,7 +187,7 @@ export function ChatInput({
             <span className="min-w-0"><span className="block text-xs font-medium text-zinc-800 dark:text-zinc-100">{command.label}</span><span className="mt-0.5 block text-[10px] leading-relaxed text-zinc-500 dark:text-zinc-400">{command.description}</span></span>
           </button>) : <p className="px-2.5 py-3 text-xs text-zinc-500">No matching commands. Try another name.</p>}
         </div>}
-        <div className={`relative flex flex-col rounded-[26px] border border-zinc-200/90 bg-white/85 shadow-lg shadow-zinc-900/[0.04] backdrop-blur-xl transition-all focus-within:border-indigo-400/60 focus-within:ring-2 focus-within:ring-indigo-500/15 dark:border-white/[0.1] dark:bg-[#1e1f20]/85 dark:shadow-black/30 dark:focus-within:border-white/25 dark:focus-within:ring-white/10 ${disabled ? "opacity-55" : ""}`}>
+        <div className={`hina-composer relative flex flex-col rounded-[26px] ${disabled ? "opacity-55" : ""}`}>
           {(files.length > 0 || isUploadingFiles) && <div className="flex flex-wrap gap-2 px-3 pt-3" aria-label="Attached files">
             {files.map((file) => <div key={file.id} className="flex max-w-full items-center gap-2 rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950">
               <FileIcon className="h-3.5 w-3.5 shrink-0 text-indigo-500" />

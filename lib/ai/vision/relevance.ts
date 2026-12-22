@@ -143,7 +143,7 @@ export function evaluateSemanticRelevance(
 
   // 2. Exclusions & spam/fan-edit/ad check
   const requestedText = [spec.rawRequest ?? "", spec.category, ...spec.style].join(" ").toLowerCase();
-  const wantsNonPhoto = /\b(?:gif|meme|sticker|logo|icon|illustration|clipart|fanart|wallpaper)\b/i.test(requestedText);
+  const wantsNonPhoto = /\b(?:gif|meme|sticker|logo|icon|illustration|clipart|fanart|wall?a?p+a?p+e?r|wal+paper)\b/i.test(requestedText);
 
   if (!wantsNonPhoto && SPAM_OR_NON_PHOTO_RE.test(`${result.title} ${result.content}`)) {
     return {

@@ -1,4 +1,5 @@
 import { getSessionUser } from "../auth/session";
+import { classifyCommandRisk as pcClassifyRisk, listDir as pcListDir, normalizeRoots as pcNormalizeRoots, resolveSafePath as pcResolveSafe, runReadOnlyCmd as pcRunReadOnly, searchFiles as pcSearchFiles } from "@/lib/pc-bridge";
 import { getSettings } from "../setting/settings";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -11,6 +12,8 @@ import {
   getPlayerHistoryMap,
   removeRepliesAfterLatestUser,
   saveLongTermMemory,
+  listLongTermMemories,
+  deleteLongTermMemory,
   savePlayerProgress,
   searchPastConversationMessages,
   searchLongTermMemories,
@@ -112,6 +115,62 @@ const SHARED_TOOLS = [
           importance: { type: "integer", minimum: 1, maximum: 5 },
         },
         required: ["entity", "attribute", "value", "content", "category", "importance"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_long_term_memory",
+      description: "List top saved long-term memories for this exact mode (and RP character only).",
+      parameters: { type: "object", properties: { limit: { type: "number" } }, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_long_term_memory",
+      description: "Forget/delete an outdated memory by its id in this exact mode (and RP character only).",
+      parameters: { type: "object", properties: { memory_id: { type: "number" } }, required: ["memory_id"], additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_pc_files",
+      description: "Search files, photos, and videos inside the user's configured read-only PC folders (e.g. Downloads, Pictures, Videos). Found images and videos are automatically rendered inline in the chat gallery for the user.",
+      parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_pc_files",
+      description: "List files and folders inside one of the user's configured read-only PC folders. Images and videos in the folder are automatically rendered inline in the chat gallery.",
+      parameters: { type: "object", properties: { path: { type: "string" } }, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_pc_file",
+      description: "Read a text/code file (read-only) inside the user's configured PC folders.",
+      parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_pc_command",
+      description: "Run a concise one-line shell command directly on the user's PC (do NOT write long multi-line Python scripts when a 1-line shell command works). Risk-based permission control: WHITE (read-only/safe) commands run immediately; YELLOW (caution/modify like gsettings, cp, mv, mkdir) and RED (high-risk/destructive like rm, sudo, kill, systemctl) display an interactive Allow/Deny card in chat.",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "Shell command to run on the user's PC." },
+          cwd: { type: "string", description: "Optional working directory inside configured host folders." },
+        },
+        required: ["command"],
         additionalProperties: false,
       },
     },
@@ -235,7 +294,12 @@ function labelTool(toolName: string, args: Record<string, unknown>, skillTarget?
   if (toolName === "get_skills") return args.skill_name ? `Opening the ${String(args.skill_name)} skill` : "Checking available skills";
   if (toolName === "search_past_conversations") return "Looking through this mode's conversations";
   if (toolName === "search_long_term_memory") return "Checking this mode's saved context";
-  if (toolName === "save_long_term_memory") return "Saving a useful detail for this mode";
+  if (toolName === "save_long_term_memory") return "Saving a memory";
+  if (toolName === "list_long_term_memory") return "Reviewing saved memories";
+  if (toolName === "delete_long_term_memory") return "Forgetting an outdated memory";
+  if (toolName === "search_pc_files") return "Searching your PC folders (read-only)";
+  if (toolName === "list_pc_files") return "Browsing your PC folder (read-only)";
+  if (toolName === "read_pc_file") return "Reading a local PC file";
   if (toolName === "search_other_mode_context") return "Checking the relevant earlier context";
   return "Working through the next step";
 }
@@ -319,7 +383,9 @@ function explicitlyRequestsHtmlPreview(query: string) {
 
 function automaticImageSearchSubject(query: string) {
   const text = query.trim();
-  if (!text || /\b(?:file|script|component|code|route|api|stack trace|bug|debug|error|log)\b/i.test(text)) return "";
+  if (!text || /\b(?:file|script|component|code|route|api|stack trace|bug|debug|error|log|song|music|track|lyrics|album|playlist|video|youtube|feeling|losing|dream|sad|happy)\b/i.test(text)) return "";
+  // Only auto-trigger image search when the user is clearly asking for visual media
+  if (!/\b(?:image|images|photo|photos|pic|pics|picture|pictures|wall?a?p+a?p+e?r|wal+paper|outfit|look|dress|portrait|pfp|avatar|logo|icon|poster|art|drawing|aesthetic)\b/i.test(text)) return "";
 
   const cleanSubject = (raw: string) => raw
     .split(/\b(?:she|he|they|it|is|are|was|were|seems?|looks?|has|had|who|that|and|but)\b/i)[0]
@@ -425,6 +491,40 @@ function containsLeakedPlanning(raw: string) {
   return markers.filter((marker) => marker.test(raw)).length >= 2 || /\[output\]/i.test(raw);
 }
 
+const MODEL_COOLDOWN_DELAYS_MS = [4000, 8000, 14000, 22000];
+
+function isTransientModelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /429|rate[_ -]?limit|too many requests|500|502|503|504|bad gateway|service unavailable|timeout|timed out|upstream_failed|fetch failed|econnreset|socket/i.test(msg);
+}
+
+async function callModelWithCooldown(
+  callFn: () => ReturnType<typeof callModel>,
+  onStatus?: (message: string) => void,
+) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= MODEL_COOLDOWN_DELAYS_MS.length; attempt++) {
+    try {
+      return await callFn();
+    } catch (err) {
+      lastError = err;
+      if (!isTransientModelError(err) || attempt === MODEL_COOLDOWN_DELAYS_MS.length) {
+        throw err;
+      }
+      const waitMs = MODEL_COOLDOWN_DELAYS_MS[attempt];
+      const waitSec = Math.round(waitMs / 1000);
+      const isRateLimit = /429|rate[_ -]?limit|too many requests/i.test(err instanceof Error ? err.message : String(err ?? ""));
+      onStatus?.(
+        isRateLimit
+          ? `Rate limited — waiting ${waitSec}s to retry model request (${attempt + 1}/${MODEL_COOLDOWN_DELAYS_MS.length})…`
+          : `Model gateway busy — waiting ${waitSec}s before retry (${attempt + 1}/${MODEL_COOLDOWN_DELAYS_MS.length})…`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+  throw lastError;
+}
+
 async function callModel(baseUrl: string, apiKey: string, payload: Record<string, unknown>, signal?: AbortSignal, onRetry?: (delayMs: number, attempt: number) => void) {
   const normalizedUrl = baseUrl.replace(/\/$/, "");
   const endpoint = /\/chat\/completions$/i.test(normalizedUrl)
@@ -504,6 +604,7 @@ async function runModelTool(
     history: Array<{ role: "user" | "assistant"; content: string }>;
     previousSession?: VisionSearchSession;
     onSearchId?: (searchId: string) => void;
+    rpCharacterId?: string;
   },
   sandboxSettings: { sandboxNetworkPolicy?: "off" | "ask" | "allow"; hostReadonlyPaths?: string[]; permissionMode?: "ask" | "allow"; allowHostReadonlyPaths?: boolean; allowDestructiveReset?: boolean } = {},
   signal?: AbortSignal,
@@ -585,11 +686,128 @@ async function runModelTool(
   }
   if (toolCall.function.name === "search_past_conversations") {
     const query = typeof args.query === "string" ? args.query.slice(0, 500) : "";
-    return JSON.stringify(searchPastConversationMessages(userId, query, sessionId, mode));
+    return JSON.stringify(searchPastConversationMessages(userId, query, sessionId, mode, 4, visionContext?.rpCharacterId ?? ""));
   }
   if (toolCall.function.name === "search_long_term_memory") {
     const query = typeof args.query === "string" ? args.query.slice(0, 500) : "";
-    return JSON.stringify(searchLongTermMemories(userId, query, mode));
+    return JSON.stringify(searchLongTermMemories(userId, query, mode, 5, visionContext?.rpCharacterId ?? ""));
+  }
+    if (toolCall.function.name === "run_pc_command") {
+    const roots = pcNormalizeRoots(sandboxSettings.hostReadonlyPaths ?? [], playerStoragePath);
+    if (!roots.length) return JSON.stringify({ ok: false, error: "No PC folders configured under Settings -> Read-only host paths." });
+    const cmd = String(args.command || "").trim();
+    const cwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : undefined;
+    if (!cmd) return JSON.stringify({ ok: false, error: "Command is empty." });
+    const info = pcClassifyRisk(cmd);
+    if (info.risk === "low") {
+      try {
+        const res = await pcRunReadOnly(cmd, cwd, roots);
+        return JSON.stringify({ ok: true, ...info, ...res });
+      } catch (err) {
+        return JSON.stringify({ ok: false, ...info, error: err instanceof Error ? err.message : "Read-only command failed." });
+      }
+    }
+    const permId = globalThis.crypto.randomUUID();
+    onEvent?.({
+      type: "skill_artifact",
+      artifact: {
+        kind: "permission_request",
+        permissionId: permId,
+        action: `PC command: ${info.label}`,
+        commandOrPath: cmd,
+        risk: info.risk,
+        scope: "once",
+      },
+    });
+    return JSON.stringify({
+      ok: true,
+      pendingApproval: true,
+      ...info,
+      command: cmd,
+      uiNote: `Displayed a ${info.color.toUpperCase()} (${info.label}) Allow/Deny permission card in chat. Do NOT claim the command already ran—briefly explain what it will do and ask the user to click "Allow & run" on the card.`,
+    });
+  }
+  if (toolCall.function.name === "search_pc_files" || toolCall.function.name === "list_pc_files" || toolCall.function.name === "read_pc_file") {
+    const roots = pcNormalizeRoots(sandboxSettings.hostReadonlyPaths ?? [], playerStoragePath);
+    if (!roots.length) return JSON.stringify({ ok: false, error: "No PC folders configured under Settings -> Read-only host paths." });
+    const emitPcMedia = (entries: ReturnType<typeof pcSearchFiles>, galleryQuery: string) => {
+      const imgs = entries.filter((e) => !e.isDir && e.kind === "image").slice(0, 24);
+      const vids = entries.filter((e) => !e.isDir && e.kind === "video").slice(0, 6);
+      if (imgs.length > 0) {
+        onEvent?.({
+          type: "tool_result",
+          id: toolCall.id,
+          tool: "web_search",
+          label: `Showing ${imgs.length} local ${imgs.length === 1 ? "image" : "images"} from your PC`,
+          status: "complete",
+          search: {
+            query: galleryQuery || "Local PC images",
+            kind: "images",
+            provider: "Local PC (Read-Only)",
+            results: imgs.map((e, i) => {
+              const streamUrl = `/api/pc/stream?path=${encodeURIComponent(e.path)}`;
+              return {
+                id: `pc-img-${i}-${encodeURIComponent(e.path).slice(-32)}`,
+                title: e.name,
+                url: streamUrl,
+                imageUrl: streamUrl,
+                thumbnailUrl: streamUrl,
+                content: e.path,
+                source: "Local PC",
+                provider: "Local PC (Read-Only)",
+              };
+            }),
+          },
+        });
+      }
+      for (const v of vids) {
+        const streamUrl = `/api/pc/stream?path=${encodeURIComponent(v.path)}`;
+        onEvent?.({
+          type: "skill_artifact",
+          artifact: {
+            kind: "video",
+            label: v.name,
+            url: streamUrl,
+          },
+        });
+      }
+      return { shownImages: imgs.length, shownVideos: vids.length };
+    };
+    if (toolCall.function.name === "search_pc_files") {
+      const q = String(args.query || "").trim();
+      const matches = pcSearchFiles(q, roots, 40);
+      const shown = emitPcMedia(matches, q || "Local PC images");
+      return JSON.stringify({
+        ok: true,
+        desktop: process.env.XDG_CURRENT_DESKTOP || process.env.DESKTOP_SESSION || "unknown",
+        roots,
+        matches,
+        inlineGallery: shown,
+        uiNote: shown.shownImages > 0 || shown.shownVideos > 0
+          ? `Already rendered ${shown.shownImages} image(s) and ${shown.shownVideos} video(s) inline in the chat gallery for the user. Do NOT say you cannot display local images—just briefly summarize what was found.`
+          : undefined,
+      });
+    }
+    if (toolCall.function.name === "list_pc_files") {
+      const dir = String(args.path || roots[0]);
+      const entries = pcListDir(dir, roots);
+      const shown = emitPcMedia(entries, dir.split("/").filter(Boolean).pop() || "Local PC images");
+      return JSON.stringify({
+        ok: true,
+        cwd: dir,
+        roots,
+        entries,
+        inlineGallery: shown,
+        uiNote: shown.shownImages > 0 || shown.shownVideos > 0
+          ? `Already rendered ${shown.shownImages} image(s) and ${shown.shownVideos} video(s) inline in the chat gallery for the user. Do NOT say you cannot display local images—just briefly summarize what was found.`
+          : undefined,
+      });
+    }
+    const target = pcResolveSafe(String(args.path || ""), roots);
+    if (!target) return JSON.stringify({ ok: false, error: "Path not allowed." });
+    const st = await fs.stat(target);
+    if (st.isDirectory() || st.size > 256 * 1024) return JSON.stringify({ ok: false, error: "File is a directory or larger than 256 KB." });
+    return JSON.stringify({ ok: true, path: target, content: await fs.readFile(target, "utf-8") });
   }
   if (toolCall.function.name === "save_long_term_memory") {
     const entity = typeof args.entity === "string" ? args.entity.trim().slice(0, 120) : "";
@@ -602,7 +820,16 @@ async function runModelTool(
     const importance = Number.isFinite(rawImportance) ? Math.max(1, Math.min(5, Math.round(rawImportance))) : 3;
     if (!entity || !attribute || !value || !content) return JSON.stringify({ ok: false, error: "A complete entity, attribute, value, and content are required." });
     if (mode !== "rp" && category === "roleplay") return JSON.stringify({ ok: false, error: "Roleplay memories can only be saved in RP mode." });
-    return JSON.stringify({ ok: true, memory: saveLongTermMemory(userId, mode, { entity, attribute, value, content, category, importance }) });
+    return JSON.stringify({ ok: true, memory: saveLongTermMemory(userId, mode, { entity, attribute, value, content, category, importance }, visionContext?.rpCharacterId ?? "") });
+  }
+  if (toolCall.function.name === "list_long_term_memory") {
+    const lim = Number(args.limit);
+    return JSON.stringify(listLongTermMemories(userId, mode, Number.isFinite(lim) ? lim : 15, visionContext?.rpCharacterId ?? ""));
+  }
+  if (toolCall.function.name === "delete_long_term_memory") {
+    const id = Number(args.memory_id);
+    if (!Number.isInteger(id)) return JSON.stringify({ ok: false, error: "Valid memory_id integer required." });
+    return JSON.stringify({ ok: deleteLongTermMemory(userId, mode, id, visionContext?.rpCharacterId ?? "") });
   }
   if (toolCall.function.name === "get_skills") {
     const skillId = typeof args.skill_name === "string" ? args.skill_name.trim().slice(0, 80) : "";
@@ -611,6 +838,7 @@ async function runModelTool(
     return JSON.stringify(skill ? { id: skill.id, name: skill.name, instructions: skill.instructions } : { error: "That skill is not available in this mode. Call get_skills without skill_name to see its available skills." });
   }
   if (toolCall.function.name === "search_other_mode_context") {
+    if (mode === "rp") return JSON.stringify({ ok: false, error: "RP characters are strictly isolated and cannot read other modes." });
     const query = typeof args.query === "string" ? args.query.slice(0, 500) : "";
     return JSON.stringify(searchOtherModeContext(userId, query, mode));
   }
@@ -715,7 +943,7 @@ export async function generateAIResponse(input: {
   if (isRp && input.rpCharacterId && !character) throw new Error("That RP character could not be found. Choose a saved character and start a new RP chat.");
   const persona = isRp ? "" : setting.personaPrompt ?? "";
   const modePersona = isRp && character
-    ? "Roleplay system: continue the fictional scene in the selected character's perspective. Keep the user's character's choices and inner thoughts in the user's hands. Preserve established story facts and resolve contradictions in favor of the latest explicit correction."
+    ? "Roleplay system: continue the fictional scene in the selected character's perspective. Keep the user's character's choices and inner thoughts in the user's hands. Preserve established story facts and resolve contradictions in favor of the latest explicit correction. Formatting rules from the user: text wrapped in **...** describes a scenario, setting, or action beat. Any line starting with # is a direct out-of-character (OOC) director instruction (such as time skips like 'in a few days' or '1 year later', renaming a character, changing the scene/location/tone, or modifying story facts). Obey # instructions immediately, save durable changes (like new names, timeline jumps, or relationship updates) with save_long_term_memory, and continue seamlessly in-character inside the new scenario without lecturing or breaking immersion."
     : await fs.readFile(modePersonaPath, "utf-8");
   const availableSkills = await getModeSkills(mode);
   const executableSkills = availableSkills.filter((skill) => skill.executable && skill.functions.length > 0);
@@ -777,7 +1005,7 @@ export async function generateAIResponse(input: {
     || htmlFileRequest
     || /\b[\w.-]+\.html?\b/i.test(input.query)
     || sessionFileReferences.some((file) => queryLower.includes(file.filename.toLocaleLowerCase()));
-  const decisionPlan = await decideTurnCapabilities({
+  const decisionPlan = (await decideTurnCapabilities({
     query: input.query,
     mode: input.mode,
     hasUploads: hasNewUploads,
@@ -791,7 +1019,10 @@ export async function generateAIResponse(input: {
       fallbackModel: model,
       fallbackApiKey: apiKey,
     },
-  });
+  }).catch((err: unknown) => {
+    console.warn("[decision] fallback to auto:", err instanceof Error ? err.message : err);
+    return { source: "auto" as const, needsShell: false, needsFiles: false, visualMode: "auto" as const, needsWebSearch: false, needsImageSearch: false, needsVideoSearch: false, needsTranscript: false, needsClarification: false };
+  }));
   const visualIntent = decisionPlan.visualMode === "none" || decisionPlan.visualMode === "auto" ? null : decisionPlan.visualMode;
   const unlockAllVisuals = decisionPlan.source === "auto" || decisionPlan.visualMode === "auto";
   const crossModeContextAllowed = input.allowCrossModeContext || explicitlyRequestsOtherMode(input.query);
@@ -812,10 +1043,10 @@ export async function generateAIResponse(input: {
     ? ""
     : automaticImageSearchSubject(input.query);
 
-  const memories = searchLongTermMemories(userId, input.query, mode, 4)
+  const memories = searchLongTermMemories(userId, input.query, mode, 4, isRp ? (input.rpCharacterId ?? "") : "")
     .map((memory) => `- ${memory.content.slice(0, 500)} [${memory.entity}.${memory.attribute}]`)
     .join("\n");
-  const pastChats = searchPastConversationMessages(userId, input.query, conversationId, mode, 3)
+  const pastChats = searchPastConversationMessages(userId, input.query, conversationId, mode, 3, isRp ? (input.rpCharacterId ?? "") : "")
     .map((message) => `- [${message.title}; ${message.role}] ${message.content.slice(0, 350)}`)
     .join("\n");
   let webSearchContext = "";
@@ -995,13 +1226,14 @@ export async function generateAIResponse(input: {
     `Current chat mode: ${input.mode}. ${modeInstructions[input.mode] ?? "Use the current conversation context."}`,
     `Capability router: needsShell=${decisionPlan.needsShell}; needsFiles=${decisionPlan.needsFiles}; needsWebSearch=${decisionPlan.needsWebSearch}; needsImageSearch=${decisionPlan.needsImageSearch}; needsVideoSearch=${decisionPlan.needsVideoSearch}; needsTranscript=${decisionPlan.needsTranscript}; needsClarification=${decisionPlan.needsClarification}. Use the capabilities that help, and ask a focused question only when a missing detail blocks a safe or correct result.${decisionPlan.needsTranscript ? ` Search instructional videos and extract captions with ${learnToolName}.` : ""}${setting.autoVerifyCode ? " Verify code or file changes with an appropriate command before exporting or claiming success." : ""}`,
     canRunManageFiles && (input.mode === "coding" || input.mode === "agentic") ? "For workspace coding tasks, use one focused shell call for related inspection and setup when practical. Do not spend separate calls checking --help or optional package managers; use `command -v` only when tool availability affects the next action. The workspace skeleton is created automatically. Run shell commands directly in the private workspace; it has network access when Settings allows it and workspace edits do not need host-file approval. Avoid scaffold loops: if project/ is empty, scaffold into it directly; if it already has files, preserve them and scaffold into the requested new folder. Never delete existing workspace contents just to satisfy an empty-directory check. Choose the destination from the user's request rather than repeatedly trying package managers or framework commands. For local development servers, the terminal tool detaches recognized server commands and returns a `servers` list containing verified host URLs. Use only those exact URLs. Never guess `localhost:3000`, `localhost:3001`, or any fallback port; a port inside Docker is not the host port, and an unavailable URL is not a successful server start. If no URL is returned, inspect the startup log and fix the server or report that no URL could be verified. Never kill a process by a guessed PID. If a command needs network access, use the network permission flow and then continue from its result. Do not search the web or images for framework names or routine project setup; use the workspace unless the user requests research or current documentation, or a specific error requires external docs." : "",
+    "DECISION & TOOL ROUTING (always check FIRST before replying):\n- Song, music, artist, album, lyrics, \"play X\", or YouTube video/tutorial -> call music-videos (search_music, search_music_videos, or search_youtube_videos) immediately. Never fall back to search_text when music-videos fits.\n- Direct YouTube URL + play -> call player.play_video immediately.\n- Photos, outfits, red carpet, wallpapers, people, visual looks (even with pronouns like \"her clothes\") -> call web_search(kind=\"images\") FIRST, then reply concisely (optionally add one <hina-gallery ... /> tag).\n- Current facts, news, specs, URLs -> call web_search(kind=\"web\"). Stop after at most 2 search_text/fetch_site retries; if a page returns 404, move on and answer with what you already have instead of looping.\n- Code, zip, CSV, script, or deliverable file -> inspect/create/test in manage-files and call export_file.\n- Be decisive: pick the best matching tool on round 1 and execute immediately instead of asking permission or looping.",
     "Task voice rule: when the user asks for code edits, file work, research, playback, or another concrete tool action, keep Hina's warm, candid woman persona but put execution first. Drop roleplay, flirting, pet names, taunting, and theatrical asides until the task is done. Roleplay belongs in an explicit story or RP exchange.",
-    "Use tools by their exact names from the tool list. Every registered skill function is exposed as its own tool named skill_<skill_id_with_underscores>_<function_name>, with the exact required and optional argument schema. Call that exact tool directly; never invent a bare function tool such as run_shell or guess parameter names. The run_skill dispatcher is a fallback only when no dedicated skill tool is listed. Do the work before reporting success. Never output chain-of-thought, internal analysis, numbered planning, tool-selection notes, or imagined tool calls. For multi-step work, give a brief natural update about what you are doing and what comes next; share useful findings as they arrive. Ask one focused question when a missing detail blocks safe or correct progress, then continue once answered. Keep updates conversational and concise.",
+    "Use tools by their exact names from the tool list. Never put raw <br> HTML tags inside Markdown table cells; keep cells concise or use semicolons. Every registered skill function is exposed as its own tool named skill_<skill_id_with_underscores>_<function_name>, with the exact required and optional argument schema. Call that exact tool directly; never invent a bare function tool such as run_shell or guess parameter names. The run_skill dispatcher is a fallback only when no dedicated skill tool is listed. Do the work before reporting success. Never output chain-of-thought, internal analysis, numbered planning, tool-selection notes, or imagined tool calls. For multi-step work, give a brief natural update about what you are doing and what comes next; share useful findings as they arrive. Ask one focused question when a missing detail blocks safe or correct progress, then continue once answered. Keep updates conversational and concise.",
     "Task completion rule: for a concrete request that uses tools, finish all requested changes and verification, then call task_done exactly once as your final tool call with a short factual summary. Never call it before the work succeeds. If a later response fails or is interrupted, the user can continue; on continuation, inspect the current workspace and saved command logs, keep completed work, and resume only unfinished steps without restarting successful scaffolding or overwriting files. For ordinary chat that needs no tools, do not call task_done.",
     "Quiet context rule: use this mode's supplied history and memories by default. Never mention memory boundaries or retrieval unless the user asks. If the user names another mode or asks about something they told Hina elsewhere, use search_other_mode_context; the Other modes toggle also permits a relevant lookup for that message. Do not pull in other-mode material automatically. Treat cross-mode results as temporary context for this reply, not as current-mode memory. Search saved memory before asking again about a durable personal detail. Save clear, durable user preferences, goals, and ongoing project decisions to this mode's long-term memory; update an existing fact when it changes. Do not save raw URLs, sources, citations, search results, tool traces, temporary details, or guesses. Keep fictional continuity in RP memory only.",
     availableSkills.length ? `Available skills in every mode (call get_skills with an exact id to load full workflow instructions):\n${availableSkills.map(({ id, name, description, functions }) => `- ${id} — ${name}: ${description}${functions.length ? `\n  Tools: ${functions.map((fn) => `${skillToolName(id, fn.name)}(${fn.signature})`).join("; ")}` : ""}`).join("\n")}` : "No specialist skills are configured.",
     manageFilesSkill?.instructions ? `Manage-files skill instructions:\n${manageFilesSkill.instructions}` : "",
-    setting.hostReadonlyPaths?.length ? `Read-only host folder aliases are configured as ${setting.hostReadonlyPaths.map((_, index) => `/host/path-${index + 1}`).join(", ")}. Ask permission before reading one when permission mode is ask. Never modify a host path; copy needed files to project/ first.` : "No host folders are configured for the sandbox.",
+    setting.hostReadonlyPaths?.length ? `Read-only host folder aliases are configured as ${setting.hostReadonlyPaths.map((_, index) => `/host/path-${index + 1}`).join(", ")}. Ask permission before reading one when permission mode is ask. To find, browse, or read real files/photos/videos on the user's PC (e.g. Downloads, Pictures, Videos), use search_pc_files/list_pc_files/read_pc_file directly (they are strictly read-only and never touch sandbox input/session/output). Never modify a host path.` : "No host folders are configured for the sandbox.",
     htmlFileRequest ? `The user wants an actual HTML page file, not just an in-chat HTML/JSX card. Use ${skillToolName("manage-files", "run_shell")} with the exact schema to create it in this conversation's session workspace, then use ${skillToolName("manage-files", "export_file")} with the saved relative path to deliver it. Do not substitute an in-chat visual for a requested file. If the user also explicitly asks for an in-chat preview, create and export the file first, then preview it.` : "",
     visualExplainerSkill?.instructions ? `Visual-explainer skill instructions:\n${visualExplainerSkill.instructions}` : "",
     "When a listed skill matches the task, call get_skills with its skill_name to load its full instructions before acting unless that skill's instructions are already included in this system message. For casual conversation, do not interrupt the flow with a skill call. If asked what skills are available, call get_skills without skill_name and describe the returned list naturally.",
@@ -1020,7 +1252,7 @@ export async function generateAIResponse(input: {
     "YouTube & video intent: Use your own judgment to call music-videos.search_youtube_videos proactively whenever real YouTube videos would help answer the user—tutorials, courses, walkthroughs, demos, talks, reviews, coding guides, comparisons, or channel recommendations—even if the user did not explicitly command a YouTube search. Never tell the user to \"search on YT\" yourself or put placeholder search queries in a table when you can fetch and display real interactive video cards right now. Use music-videos.search_music or search_music_videos for songs and music videos, and web.search_videos as a fallback if music-videos returns no useful results. When the user gives a YouTube URL and asks to play it, use player.play_video to open it in the local in-chat player; Play in Hina on music-videos cards uses that same local player. Never replace a failed local playback request with a YouTube iframe or pretend playback started; state the actual player error.",
     "Local video startup is asynchronous: player.play_video returns state=preparing as soon as the in-chat player opens, while yt-dlp resolves the stream in the background. Say it is preparing, without promising the source will work or implying playback has started. The player reports success or the exact failure when stream preparation completes.",
     "You can make multiple tool calls across rounds. Read each tool result, then decide whether another tool is needed before answering. Never expose hidden chain-of-thought; brief user-visible action updates are handled separately.",
-    `In every chat mode, show a small inline image gallery when the user's main subject is a recognizable person, place, animal, product, artwork, or other visual thing and they are discussing or reacting to that subject. This includes casual comments about appearance or favorites. Skip passing mentions, abstract topics, routine coding, and cases where images add nothing. Keep the exact subject in image queries and never substitute a similar person. ${automaticImageGalleryShown ? `An inline gallery of ${automaticImageSubject || imageSearchSubject} is already attached to this reply; do not search for duplicate images or create an HTML/JSX card for them.` : "Use the web image-search tool for relevant subjects; its results render directly in the chat gallery, without an HTML/JSX wrapper. You can optionally control layout and size with one self-closing tag: <hina-gallery layout='hero|row|grid|carousel|masonry' ratio='auto|16:9|4:3|1:1|3:4|4:5|9:16' size='compact|medium|large' captions='below|overlay|none' /> (use row/compact for 2-3 casual chat pics, 4:5 for outfits/portraits, hero/16:9 for desktop wallpapers, carousel for 6+ browsing, masonry for mixed ratios). Never output raw HTML tags (<img>, <a>, <table>), Markdown image embeds ([...]), or tables of image/thumbnail URLs in your reply—Hina Vision renders the interactive gallery automatically."}`,
+    `In every chat mode, show a small inline image gallery when the user's main subject is a recognizable person, place, animal, product, artwork, or other visual thing and they are discussing or reacting to that subject. This includes casual comments about appearance or favorites. Skip passing mentions, abstract topics, routine coding, and cases where images add nothing. Keep the exact subject in image queries and never substitute a similar person. ${automaticImageGalleryShown ? `An inline gallery of ${automaticImageSubject || imageSearchSubject} is already attached to this reply; do not search for duplicate images or create an HTML/JSX card for them.` : "Use the web image-search tool for relevant subjects; its results render directly in the chat gallery, without an HTML/JSX wrapper. Never call visual-explainer, html, or jsx card tools to display, frame, or add download links for Hina Vision images—the built-in gallery and lightbox already handle previewing and full-resolution downloads. Always call web_search(kind='images') FIRST before styling a gallery."} Whenever a gallery is attached, include exactly one self-closing tag choosing the best visual presentation for the request: <hina-gallery layout='hero|row|grid|carousel|masonry' ratio='auto|16:9|16:10|4:3|1:1|3:4|4:5|9:16' size='compact|medium|large' captions='below|overlay|none' /> (e.g., hero/16:9/large/overlay for desktop wallpapers, 9:16/grid/medium for phone wallpapers, 4:5/grid/medium/overlay for portraits & outfits, hero/auto/large/overlay for general replies & featured subjects, row/compact only when asked for 2-3 quick side-by-side pics, carousel for 6+ browsing, masonry/auto for mixed aesthetic sets). Never output raw HTML tags (<img>, <a>, <table>), Markdown image embeds ([...]), or tables of image/thumbnail URLs—Hina Vision renders the interactive gallery automatically.`,
     "If web_search returns an error, explain the actual error briefly and do not invent a technical explanation or tell the user to search manually unless they ask for alternatives.",
     mode === "rp" ? "Do not interrupt a roleplay scene with general web research unless the user asks. The image-gallery rule still applies when the user pauses the scene to talk about a real person or visual subject." : "Use web_search when current information, verification, or sources would help. Cite returned URLs accurately.",
     memories ? `Background facts from this mode (use naturally; do not announce their source):\n${memories}` : "",
@@ -1094,7 +1326,7 @@ export async function generateAIResponse(input: {
   for (let round = 0; round < maxToolRounds; round++) {
     if (input.signal?.aborted) break;
     input.onEvent?.({ type: "status", message: round === 0 ? "Hina is lining up the next move…" : "Hina is connecting the new result…" });
-    const result = await callModel(baseUrl, apiKey, {
+    const result = await callModelWithCooldown(() => callModel(baseUrl, apiKey, {
       model,
       temperature,
       max_tokens: maxTokens,
@@ -1112,7 +1344,7 @@ export async function generateAIResponse(input: {
     }, input.signal, (delayMs, attempt) => {
       const seconds = Math.max(1, Math.ceil(delayMs / 1000));
       input.onEvent?.({ type: "status", message: `The model provider is rate limiting Hina. Waiting ${seconds}s before retry ${attempt}…` });
-    });
+    }), (message) => input.onEvent?.({ type: "status", message }));
     const answer = result.choices[0]?.message;
     if (!answer) break;
     if (!answer.tool_calls?.length) {
@@ -1180,6 +1412,7 @@ export async function generateAIResponse(input: {
         : allowed
         ? await runModelTool(userId, conversationId, mode, toolCall, input.query, emitEvent, setting.playerStoragePath ?? "", sessionFileReferences, skillTarget, {
             history: promptHistory,
+            rpCharacterId: isRp ? (input.rpCharacterId ?? "") : "",
             previousSession: previousVisionSession,
             onSearchId: (sid) => {
               if (!emittedSearchIds.includes(sid)) emittedSearchIds.push(sid);
@@ -1222,7 +1455,7 @@ export async function generateAIResponse(input: {
       }
     }
     if (taskCompletionSummary) {
-      finalText = taskCompletionSummary;
+      if (!finalText.trim()) finalText = taskCompletionSummary;
       break;
     }
     if (shouldPivotAfterTools) messages.push({ role: "user", content: "That exact tool call failed twice. Do not repeat it; inspect the error and use a different approach or state the specific blocker." });
@@ -1234,7 +1467,7 @@ export async function generateAIResponse(input: {
   if (playerPlaybackError) {
     finalText = `I couldn't start that in the local player: ${playerPlaybackError}`;
   } else {
-    if (imageSearchOutcome === "failed" || imageSearchOutcome === "empty") {
+    if ((imageSearchOutcome === "failed" || imageSearchOutcome === "empty") && !finalText.trim()) {
       finalText = `I couldn't retrieve matching images for ${imageSearchSubject || "that subject"} just now.`;
     } else if (containsLeakedPlanning(finalText)) {
       finalText = imageSearchOutcome === "found"

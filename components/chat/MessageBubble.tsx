@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
-import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Search, Sparkles, User } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Search, Sparkles, User, X } from "lucide-react";
 import { RichMessageContent } from "./RichMessageContent";
 import { CHAT_MODES, Message, SkillGuiArtifact } from "./types";
 import type { ChatSettings } from "@/interface";
@@ -9,7 +10,7 @@ import { speakText } from "./speech";
 import { extractYouTubeId, isImageUrl, LinkArtifacts } from "./LinkArtifacts";
 import { SkillArtifacts } from "./SkillArtifacts";
 import { VisionGallery } from "./VisionGallery";
-import { parseGalleryDirective } from "@/lib/ai/vision/presentation";
+import { inferGalleryPresentation, parseGalleryDirective } from "@/lib/ai/vision/presentation";
 import { ActivityCard } from "./ActivityCard";
 import { groundImageQuery, imageResultMatches } from "@/lib/ai/image-relevance";
 
@@ -80,6 +81,16 @@ export function MessageBubble({
 }: MessageBubbleProps) {
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+
+  useEffect(() => {
+    if (!avatarOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAvatarOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [avatarOpen]);
   const [speechError, setSpeechError] = useState("");
   const [speechNote, setSpeechNote] = useState("");
   const [isEditing, setIsEditing] = useState(false);
@@ -237,15 +248,63 @@ export function MessageBubble({
   }
 
   return (
-    <div id={`chat-message-${message.id}`} className="group flex items-start gap-3 sm:gap-4">
-      <div
-        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${
-          modeInfo?.accentColor ?? "from-indigo-500 to-violet-600"
-        } text-white shadow-xs`}
-        style={assistantImageUrl ? { backgroundImage: `url("${assistantImageUrl.replaceAll('"', '%22')}")`, backgroundPosition: "center", backgroundSize: "cover" } : undefined}
-      >
-        {!assistantImageUrl && <Sparkles className="h-4 w-4" />}
-      </div>
+    <div id={`chat-message-${message.id}`} className="hina-msg-contain group flex items-start gap-3 sm:gap-4">
+      {assistantImageUrl ? (
+        <button
+          type="button"
+          onClick={() => setAvatarOpen(true)}
+          title={`View ${assistantName || "character"} photo`}
+          aria-label={`View ${assistantName || "character"} photo`}
+          className="mt-0.5 h-10 w-10 shrink-0 cursor-zoom-in overflow-hidden rounded-2xl ring-1 ring-white/15 shadow-md transition-all duration-200 hover:scale-105 hover:ring-white/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+        >
+          <img
+            src={assistantImageUrl}
+            alt={assistantName || "Character"}
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-cover object-[50%_15%]"
+          />
+        </button>
+      ) : (
+        <div
+          className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${
+            modeInfo?.accentColor ?? "from-indigo-500 to-violet-600"
+          } text-white shadow-xs ring-1 ring-white/15`}
+        >
+          <Sparkles className="h-4 w-4" />
+        </div>
+      )}
+
+      {avatarOpen && assistantImageUrl && typeof document !== "undefined" && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={assistantName || "Character photo"}
+          onClick={() => setAvatarOpen(false)}
+          className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/65 p-6 backdrop-blur-md"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative inline-flex max-h-[85vh] max-w-[90vw] overflow-hidden rounded-2xl shadow-[0_28px_70px_-12px_rgba(0,0,0,0.85)] ring-1 ring-white/20"
+          >
+            <img
+              src={assistantImageUrl}
+              alt={assistantName || "Character"}
+              className="block max-h-[85vh] max-w-[90vw] h-auto w-auto rounded-2xl object-contain"
+            />
+            <button
+              type="button"
+              onClick={() => setAvatarOpen(false)}
+              aria-label="Close photo"
+              title="Close (Esc)"
+              className="absolute right-2.5 top-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white/90 ring-1 ring-white/20 backdrop-blur-md transition hover:bg-black/80 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
 
       <div className="min-w-0 flex-1">
         {/* Assistant header meta */}
@@ -292,6 +351,7 @@ export function MessageBubble({
           <div className="pt-0.5 text-[15px] leading-7 text-zinc-800 dark:text-[#e3e3e3]">
             {message.skillArtifacts?.length ? (
               <SkillArtifacts
+                onSendPrompt={onVisionFollowup}
                 artifacts={message.skillArtifacts}
                 busy={chessBusy || isStreaming}
                 conversationId={conversationId}
@@ -300,9 +360,39 @@ export function MessageBubble({
                 onChessNewGame={onChessNewGame}
               />
             ) : null}
-            {message.content.trim() && (
-              <RichMessageContent content={parsedGallery.cleanContent} isStreaming={isStreaming} imageSubject={userPrompt} />
-            )}
+            {message.content.trim() && (() => {
+              const firstImgSearch = visibleSearches.find((s) => s.kind === "images" && s.results.length > 0);
+              const leadImg = firstImgSearch?.results[0];
+              const wantsMany = /\b(?:more|many|multiple|all|set|gallery|collection|options|examples|\d{1,2}\s+(?:pics|photos|images|wallpapers))\b/i.test(`${userPrompt ?? ""} ${firstImgSearch?.query ?? ""}`);
+              // Hero layout already displays the lead image below with a horizontal thumbnail strip.
+              const showLeftCard = false;
+              if (!showLeftCard || !leadImg) {
+                return <RichMessageContent content={parsedGallery.cleanContent} isStreaming={isStreaming} imageSubject={userPrompt} />;
+              }
+              const w = (leadImg as { width?: number }).width ?? 0;
+              const h = (leadImg as { height?: number }).height ?? 0;
+              const aspectClass = w && h && h > w * 1.1 ? "aspect-[4/5]" : w && h && w > h * 1.25 ? "aspect-[16/10]" : "aspect-square";
+              const src = leadImg.thumbnailUrl || leadImg.imageUrl || leadImg.url;
+              return (
+                <div className="clearfix">
+                  <a
+                    href={leadImg.imageUrl || leadImg.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={leadImg.title}
+                    className={`group/lead relative float-left mb-2 mr-4 block w-32 sm:w-40 overflow-hidden rounded-2xl border border-zinc-200/80 bg-zinc-100 shadow-sm dark:border-white/10 dark:bg-zinc-800/60 ${aspectClass}`}
+                  >
+                    <img
+                      src={src}
+                      alt={leadImg.title}
+                      loading="lazy"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover/lead:scale-105"
+                    />
+                  </a>
+                  <RichMessageContent content={parsedGallery.cleanContent} isStreaming={isStreaming} imageSubject={userPrompt} />
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -311,9 +401,13 @@ export function MessageBubble({
             <div key={`images-${search.searchId ?? search.query}-${searchIndex}`} className="mt-3">
               <VisionGallery
                 search={search}
-                presentation={parsedGallery.presentation}
+                presentation={inferGalleryPresentation(parsedGallery.presentation, search.results, {
+                  query: search.query,
+                  userPrompt,
+                  hasProse: parsedGallery.cleanContent.trim().length > 20,
+                })}
                 conversationId={conversationId}
-                initialVisibleCount={4}
+                initialVisibleCount={8}
                 externalOpenRequest={externalOpenRequest}
                 onMoreLikeThis={onVisionFollowup}
               />

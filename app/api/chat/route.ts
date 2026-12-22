@@ -40,7 +40,18 @@ function publicChatError(error: unknown) {
   if (/timeout|timed out|upstream_failed|routed attempt|provider.*unavailable/i.test(detail)) {
     return "The model provider is temporarily unavailable or timed out. Your message is saved; use Regenerate to retry.";
   }
-  return "Unable to generate a response right now. Please try again.";
+  if (/context[_ ]length|maximum context|too many tokens|prompt is too long/i.test(detail)) {
+    return "This chat context is too long for the selected model. Try a shorter message, switch to a larger-context model, or start a new chat.";
+  }
+  if (/API Error 5\d\d|internal server error|bad gateway|service unavailable/i.test(detail)) {
+    return `The model gateway returned an upstream server error (${detail.slice(0, 120)}). Use Regenerate to retry.`;
+  }
+  if (detail) {
+    console.error("[chat/route] unhandled chat error:", detail);
+  }
+  return detail
+    ? `Unable to generate a response (${detail.replace(/\s+/g, " ").slice(0, 140)}).`
+    : "Unable to generate a response right now. Please try again.";
 }
 
 export async function GET() {

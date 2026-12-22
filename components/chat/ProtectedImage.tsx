@@ -196,6 +196,7 @@ export function ProtectedImage({ src, fallbackSrc, referer, alt, className, fall
       src={candidate.url}
       alt={alt}
       loading={loading}
+      decoding="async"
       fetchPriority={loading === "eager" ? "high" : "auto"}
       onError={advance}
       onLoad={(event) => {

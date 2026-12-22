@@ -6,7 +6,9 @@ import {
   AudioLines,
   ArrowDown,
   Code2,
+  Download,
   FolderOpen,
+  MoreHorizontal,
   Menu,
   Moon,
   PanelLeft,
@@ -24,9 +26,12 @@ import { ChatSidebar } from "./ChatSidebar";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
 import { ActivityCard } from "./ActivityCard";
+import { downloadChatMarkdown } from "@/lib/export-chat";
+import { applyFontSettings, loadFontSettings } from "@/lib/font-settings";
 import { ModeSelector } from "./ModeSelector";
 import { getSettings, saveSetting, SaveSettingResult } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
+import { PcExplorerModal } from "./PcExplorerModal";
 import { SearchPanel } from "./SearchPanel";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { speakText } from "./speech";
@@ -193,6 +198,7 @@ function getThemeSnapshot(): boolean {
 }
 
 export function ChatWorkspace() {
+  useEffect(() => { applyFontSettings(loadFontSettings()); }, []);
   const router = useRouter();
   const [sessions, setSessions] = useState<ChatSession[]>(() => [createEmptySession("coding")]);
   const [activeSessionId, setActiveSessionId] = useState<string>("session-default");
@@ -216,6 +222,8 @@ export function ChatWorkspace() {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [rpCharacters, setRpCharacters] = useState<RpCharacterOption[]>([]);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [pcOpen, setPcOpen] = useState(false);
   const [chessStateReady, setChessStateReady] = useState(false);
   const [historyRetryToken, setHistoryRetryToken] = useState(0);
   const [historyLoadError, setHistoryLoadError] = useState("");
@@ -1085,9 +1093,9 @@ export function ChatWorkspace() {
         ? ["Walk me through this", "Show a smaller example", "What should I test next?"]
         : lastReply.searches?.length
           ? ["Compare the sources", "Go deeper on this", "What changed most recently?"]
-          : ["Go a little deeper", "Show me an example", "What should I try next?"];
+          : activeSession.mode === "rp" ? ["Stay close", "Ask how she feels", "Change the scene"] : ["Go a little deeper", "Show me an example", "What should I try next?"];
 
-  const rpCharacterPicker = <label className="inline-flex items-center gap-2 rounded-xl border border-fuchsia-200 dark:border-fuchsia-500/30 bg-fuchsia-50 dark:bg-fuchsia-500/10 px-2.5 py-1.5 text-xs text-fuchsia-800 dark:text-fuchsia-200">
+  const rpCharacterPicker = <label className="hina-chip inline-flex h-8 items-center gap-2 rounded-xl px-2.5 text-xs font-medium">
     <Sparkles className="h-3.5 w-3.5 shrink-0" />
     <span className="sr-only">RP character</span>
     <select aria-label="Choose RP character" value={activeSession.rpCharacterId ?? ""} onChange={(event) => startRpWithCharacter(event.target.value)} className="max-w-40 bg-transparent font-medium outline-none">
@@ -1176,80 +1184,142 @@ export function ChatWorkspace() {
                 <PanelLeft className="h-5 w-5" />
               </button>
 
-              {/* Desktop / Tablet inline mode switcher */}
-              <div className="hidden sm:block">
+              {/* Compact mode dropdown (visible on both mobile & desktop) */}
+              <div className="flex items-center gap-1.5">
                 {activeSession.mode === "chess" ? <span className="text-xs text-zinc-500">Hina’s conversation</span> : <ModeSelector selectedMode={activeSession.mode} onSelect={handleModeChange} />}
               </div>
-              {activeSession.mode === "rp" && <div className="hidden lg:block">{rpCharacterPicker}</div>}
-
-              {/* Mobile brand title */}
-              <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 sm:hidden">
-                Hina AI
-              </span>
+              {activeSession.mode === "rp" && <div className="hidden sm:block">{rpCharacterPicker}</div>}
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button type="button" onClick={() => setWorkspaceOpen((open) => !open)} aria-expanded={workspaceOpen} aria-label="Toggle workspace" title="Workspace" className="relative inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
-                <FolderOpen className="h-4 w-4 text-sky-600 dark:text-sky-400" /><span className="hidden md:inline">Workspace</span>{workspaceCount > 0 && <span className="rounded-full bg-sky-500/10 px-1.5 py-0.5 text-[10px] tabular-nums text-sky-600 dark:text-sky-300">{workspaceCount}</span>}
-              </button>
-              <button type="button" onClick={() => setSearchOpen(true)} aria-label="Search web or images" title="Search web or images" className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
-                <Search className="h-4 w-4 text-emerald-600 dark:text-emerald-400" /><span className="hidden md:inline">Search</span>
-              </button>
-              <Link href="/call/voice" title="Voice call" className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 dark:border-violet-500/30 bg-violet-50 dark:bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/20 transition-colors">
-                <AudioLines className="h-4 w-4" /><span className="hidden sm:inline">Voice call</span>
-              </Link>
-              <Link href="/skills" title="Run skills without a model" className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
-                <Code2 className="h-4 w-4 text-violet-500" /><span className="hidden md:inline">Skill Lab</span>
-              </Link>
-              <Link href="/rp" title="Create and choose RP characters" className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-200 dark:border-fuchsia-500/30 bg-fuchsia-50 dark:bg-fuchsia-500/10 px-2.5 py-1.5 text-xs font-medium text-fuchsia-700 dark:text-fuchsia-300 hover:bg-fuchsia-100 dark:hover:bg-fuchsia-500/20 transition-colors">
-                <Sparkles className="h-4 w-4" /><span className="hidden md:inline">Characters</span>
-              </Link>
+            <div className="relative flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleNewChat}
-                aria-label="New chat"
-                title="New chat"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors sm:hidden"
+                onClick={() => setWorkspaceOpen((open) => !open)}
+                aria-expanded={workspaceOpen}
+                aria-label="Toggle workspace"
+                title="Workspace"
+                className="hina-chip inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
               >
-                <Plus className="h-4 w-4" />
+                <FolderOpen className="h-4 w-4 opacity-80" />
+                <span className="hidden md:inline">Workspace</span>
+                {workspaceCount > 0 && (
+                  <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] tabular-nums">
+                    {workspaceCount}
+                  </span>
+                )}
               </button>
 
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
-                aria-label="Open settings"
-                title="Settings (API key & completion)"
-                className="relative inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                onClick={() => setHeaderMenuOpen((open) => !open)}
+                aria-expanded={headerMenuOpen}
+                aria-label="More tools"
+                title="More tools"
+                className="hina-chip relative inline-flex h-8 w-8 items-center justify-center rounded-xl"
               >
-                <Settings className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
-                <span className="hidden md:inline">Settings</span>
+                <MoreHorizontal className="h-4 w-4" />
                 {settings.apiKey.trim().length > 0 && (
                   <span
-                    className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400"
                     aria-hidden="true"
                   />
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label={isDark ? "Switch to white mode" : "Switch to dark mode"}
-                title={isDark ? "Switch to white mode" : "Switch to dark mode"}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-              >
-                {isDark ? (
-                  <>
-                    <Sun className="h-4 w-4 text-amber-400" />
-                    <span className="hidden sm:inline">Light</span>
-                  </>
-                ) : (
-                  <>
-                    <Moon className="h-4 w-4 text-indigo-500" />
-                    <span className="hidden sm:inline">Dark</span>
-                  </>
-                )}
-              </button>
+              {headerMenuOpen && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Close menu"
+                    onClick={() => setHeaderMenuOpen(false)}
+                    className="fixed inset-0 z-40 cursor-default"
+                  />
+                  <div className="hina-glass-surface absolute right-0 top-10 z-50 w-52 overflow-hidden rounded-2xl p-1.5">
+                    <button
+                      type="button"
+                      onClick={() => { setHeaderMenuOpen(false); setSearchOpen(true); }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <Search className="h-3.5 w-3.5 opacity-75" />
+                      <span>Search web &amp; images</span>
+                    </button>
+                    <Link
+                      href="/call/voice"
+                      onClick={() => setHeaderMenuOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <AudioLines className="h-3.5 w-3.5 opacity-75" />
+                      <span>Voice call</span>
+                    </Link>
+                    <Link
+                      href="/skills"
+                      onClick={() => setHeaderMenuOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <Code2 className="h-3.5 w-3.5 opacity-75" />
+                      <span>Skill Lab</span>
+                    </Link>
+                    <Link
+                      href="/rp"
+                      onClick={() => setHeaderMenuOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 opacity-75" />
+                      <span>Characters</span>
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => { setHeaderMenuOpen(false); handleNewChat(); }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10 sm:hidden"
+                    >
+                      <Plus className="h-3.5 w-3.5 opacity-75" />
+                      <span>New chat</span>
+                    </button>
+                  <button
+                    type="button"
+                    onClick={() => { setHeaderMenuOpen(false); setPcOpen(true); }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <span>My PC (Read-Only)</span>
+                  </button>
+
+                    <button
+                      type="button"
+                      disabled={!activeSession.messages?.length}
+                      onClick={() => {
+                        setHeaderMenuOpen(false);
+                        downloadChatMarkdown(activeSession as unknown as Parameters<typeof downloadChatMarkdown>[0]);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/10"
+                    >
+                      <Download className="h-3.5 w-3.5 opacity-75" />
+                      <span>Export chat (.md)</span>
+                    </button>
+                    <div className="my-1 h-px bg-black/10 dark:bg-white/10" />
+                    <button
+                      type="button"
+                      onClick={() => { toggleTheme(); setHeaderMenuOpen(false); }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      {isDark ? <Sun className="h-3.5 w-3.5 opacity-75" /> : <Moon className="h-3.5 w-3.5 opacity-75" />}
+                      <span>{isDark ? "Light mode" : "Dark mode"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setHeaderMenuOpen(false); setSettingsOpen(true); }}
+                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Settings className="h-3.5 w-3.5 opacity-75" />
+                        <span>Settings</span>
+                      </span>
+                      {settings.apiKey.trim().length > 0 && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -1339,6 +1409,7 @@ export function ChatWorkspace() {
         />
       )}
       <SearchPanel open={searchOpen} initialQuery={input} onClose={() => setSearchOpen(false)} />
+      <PcExplorerModal open={pcOpen} onClose={() => setPcOpen(false)} onAskAbout={(prompt) => setInput(prompt)} />
     </div>
   );
 }

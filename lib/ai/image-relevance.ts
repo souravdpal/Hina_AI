@@ -38,6 +38,30 @@ export function groundImageQuery(userRequest: string, proposedQuery: string): st
   return proposedTokens.has(anchor) ? proposedQuery.trim().slice(0, 256) : userRequest.trim().slice(0, 256);
 }
 
+function isWithinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    edits++;
+    if (edits > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else { i++; j++; }
+  }
+  return edits + (a.length - i) + (b.length - j) <= 1;
+}
+
+function tokenSetHasAnchor(tokens: Set<string>, anchor: string): boolean {
+  if (tokens.has(anchor)) return true;
+  if (anchor.length < 6) return false;
+  for (const token of tokens) {
+    if (token.length >= 5 && isWithinOneEdit(anchor, token)) return true;
+  }
+  return false;
+}
+
 export function imageResultMatches(query: string, result: ImageRelevanceMetadata): boolean {
   const anchors = imageSearchAnchors(query);
   if (!anchors.length) return false;
@@ -46,5 +70,5 @@ export function imageResultMatches(query: string, result: ImageRelevanceMetadata
   const pageTokens = new Set(pageText.match(/[a-z0-9]+/g) ?? []);
   // Require every useful query term so a result for a different person with
   // the same first name does not pass (for example, another Emilia).
-  return anchors.every((anchor) => titleTokens.has(anchor) || pageTokens.has(anchor));
+  return anchors.every((anchor) => tokenSetHasAnchor(titleTokens, anchor) || tokenSetHasAnchor(pageTokens, anchor));
 }

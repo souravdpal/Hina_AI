@@ -18,7 +18,7 @@ const VALID_RATIOS = new Set<GalleryRatio>(["auto", "16:9", "16:10", "4:3", "1:1
 const VALID_SIZES = new Set<GallerySize>(["compact", "medium", "large"]);
 const VALID_CAPTIONS = new Set<GalleryCaptions>(["below", "overlay", "none"]);
 
-const DIRECTIVE_RE = /<hina-gallery\b([^>]*)\/?>/gi;
+const DIRECTIVE_RE = /<(?:hina-gallery|image[- ]gallery|gallery)\b([^>]*)\/?>/gi;
 const ATTR_RE = /([a-zA-Z_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 
 export function parseGalleryDirective(content: string): {
@@ -116,20 +116,43 @@ export function detectOrientation(
   return { dominant: "landscape", mixed };
 }
 
+export interface GalleryAutoContext {
+  query?: string;
+  userPrompt?: string;
+  hasProse?: boolean;
+}
+
 export function resolveGalleryPresentation(
   explicit: GalleryPresentation | null | undefined,
   items: Array<{ width?: number; height?: number }>,
+  context?: GalleryAutoContext,
 ): Required<Omit<GalleryPresentation, "title" | "limit">> & { title?: string; limit?: number } {
   const { dominant, mixed } = detectOrientation(items);
   const count = items.length;
+  const ctxText = `${context?.userPrompt ?? ""} ${context?.query ?? ""}`.toLowerCase();
 
-  let layout: GalleryLayout = explicit?.layout && explicit.layout !== "auto" ? explicit.layout : "auto";
+  const wantsMultiple = /\b(?:more|many|multiple|all|set|gallery|collection|options|examples|\d{1,2}\s+(?:pics|photos|images|wallpapers))\b/i.test(ctxText);
+  const wantsPhone = /\b(?:phone|mobile|lock\s*screen|vertical|9:16|tall)\b/i.test(ctxText);
+  const wantsWallpaper = /\b(?:wall?a?p+a?p+e?r|wal+paper|desktop|background|banner|landscape|wide|scenery|4k|ultrawide)\b/i.test(ctxText);
+  const wantsPortrait = /\b(?:portrait|outfit|dress|fashion|look|red carpet|headshot|selfie)\b/i.test(ctxText);
+  const wantsSquare = /\b(?:square|avatar|icon|logo|profile\s*pic|pfp|dp|album|cover)\b/i.test(ctxText);
+
+  const explicitLayout = explicit?.layout && explicit.layout !== "auto" ? explicit.layout : "auto";
+  let layout: GalleryLayout = (context?.hasProse && !wantsMultiple && (explicitLayout === "row" || explicitLayout === "grid")) ? "hero" : explicitLayout;
   if (layout === "auto") {
-    if (count === 1) layout = "hero";
-    else if (count === 2) layout = "row";
-    else if (mixed && count >= 5) layout = "masonry";
-    else if (count >= 7) layout = "carousel";
-    else layout = "grid";
+    if (count === 1 || ((wantsWallpaper || wantsPhone) && !wantsMultiple)) {
+      layout = "hero";
+    } else if (context?.hasProse && !wantsMultiple) {
+      layout = "hero";
+    } else if (count === 2) {
+      layout = "row";
+    } else if (mixed && count >= 5) {
+      layout = "masonry";
+    } else if (count >= 7) {
+      layout = "carousel";
+    } else {
+      layout = "grid";
+    }
   }
 
   const columns: 1 | 2 | 3 | 4 =
@@ -139,16 +162,35 @@ export function resolveGalleryPresentation(
   const ratio: GalleryRatio =
     explicit?.ratio && explicit.ratio !== "auto"
       ? explicit.ratio
-      : layout === "hero" && dominant === "landscape"
-        ? "16:9"
-        : dominant === "portrait"
-          ? "4:5"
-          : dominant === "square"
-            ? "1:1"
-            : "16:10";
+      : wantsPhone
+        ? "9:16"
+        : wantsSquare
+          ? "1:1"
+          : wantsWallpaper || (layout === "hero" && dominant === "landscape")
+            ? "16:9"
+            : wantsPortrait || dominant === "portrait"
+              ? "4:5"
+              : dominant === "square"
+                ? "1:1"
+                : "16:10";
 
-  const size: GallerySize = explicit?.size ?? (layout === "hero" ? "large" : "medium");
-  const captions: GalleryCaptions = explicit?.captions ?? "below";
+  const size: GallerySize =
+    explicit?.size ??
+    (wantsPhone || wantsSquare || (context?.hasProse && !wantsMultiple)
+      ? "compact"
+      : layout === "hero"
+        ? "large"
+        : "medium");
+
+  const captions: GalleryCaptions =
+    explicit?.captions ??
+    (wantsWallpaper || wantsPortrait || wantsPhone ? "overlay" : wantsSquare ? "none" : "below");
+
+  const limit =
+    explicit?.limit ??
+    ((wantsWallpaper || wantsPhone || (context?.hasProse && !wantsMultiple)) && layout === "hero"
+      ? 1
+      : undefined);
 
   return {
     layout,
@@ -156,7 +198,58 @@ export function resolveGalleryPresentation(
     ratio,
     size,
     captions,
-    limit: explicit?.limit,
+    limit,
     title: explicit?.title,
   };
+}
+
+export interface GalleryAutoContext {
+  query?: string;
+  userPrompt?: string;
+  hasProse?: boolean;
+}
+
+export function inferGalleryPresentation(
+  explicit: GalleryPresentation | null | undefined,
+  items: Array<{ width?: number; height?: number }>,
+  context?: GalleryAutoContext,
+): GalleryPresentation {
+  const ctxEarly = `${context?.userPrompt ?? ""} ${context?.query ?? ""}`.toLowerCase();
+  const userWantsMultiple = /\b(?:grid|more|many|multiple|all|set|gallery|collection|options|examples|\d{1,2}\s+(?:pics|photos|images|wallpapers))\b/i.test(ctxEarly);
+  const isWallpaperReq = /\b(?:wall?a?p+a?p+e?r|wal+paper|desktop|background|banner|4k|ultrawide)\b/i.test(ctxEarly);
+  if (explicit && Object.keys(explicit).length > 0) {
+    // Keep gorgeous hero + horizontal scroll strip for wallpapers unless user explicitly asked for a grid/multiple
+    if (isWallpaperReq && !userWantsMultiple && explicit.layout !== "carousel" && explicit.layout !== "masonry") {
+      return { ...explicit, layout: "hero", ratio: explicit.ratio && explicit.ratio !== "auto" ? explicit.ratio : "16:9", size: "large", captions: "overlay" };
+    }
+    return explicit;
+  }
+
+  const { dominant } = detectOrientation(items);
+  const ctxText = `${context?.userPrompt ?? ""} ${context?.query ?? ""}`.toLowerCase();
+
+  const wantsMultiple = /\b(?:more|many|multiple|all|set|gallery|collection|options|examples|\d{1,2}\s+(?:pics|photos|images|wallpapers))\b/i.test(ctxText);
+  const wantsPhone = /\b(?:phone|mobile|lock\s*screen|vertical|9:16|tall)\b/i.test(ctxText);
+  const wantsWallpaper = /\b(?:wall?a?p+a?p+e?r|wal+paper|desktop|background|banner|landscape|wide|scenery|4k|ultrawide)\b/i.test(ctxText);
+  const wantsPortrait = /\b(?:portrait|outfit|dress|fashion|look|red carpet|headshot|selfie)\b/i.test(ctxText);
+  const wantsSquare = /\b(?:square|avatar|icon|logo|profile\s*pic|pfp|dp|album|cover)\b/i.test(ctxText);
+
+  if (wantsPhone && !wantsMultiple) {
+    return { layout: "hero", ratio: "9:16", size: "compact", captions: "overlay" };
+  }
+  if (wantsWallpaper && !wantsMultiple) {
+    return { layout: "hero", ratio: "16:9", size: "large", captions: "overlay" };
+  }
+  if (wantsSquare && !wantsMultiple) {
+    return { layout: "hero", ratio: "1:1", size: "compact", captions: "none" };
+  }
+  if (wantsPortrait && !wantsMultiple) {
+    return { layout: "grid", ratio: "4:5", size: "medium", captions: "overlay", limit: 2 };
+  }
+  if (context?.hasProse && !wantsMultiple) {
+    const ratio: GalleryRatio =
+      dominant === "portrait" ? "4:5" : dominant === "square" ? "1:1" : "16:9";
+    return { layout: "hero", ratio, size: "compact", captions: "overlay" };
+  }
+  return { layout: "auto", ratio: "auto", size: "medium", captions: "below" };
 }

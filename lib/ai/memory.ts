@@ -190,8 +190,9 @@ function getDatabase() {
       category TEXT NOT NULL DEFAULT 'general',
       importance INTEGER NOT NULL DEFAULT 3 CHECK (importance BETWEEN 1 AND 5),
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      rp_character_id TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      UNIQUE(user_id, mode, entity, attribute)
+      UNIQUE(user_id, mode, rp_character_id, entity, attribute)
     );
     CREATE TABLE IF NOT EXISTS rp_characters (
       id TEXT NOT NULL,
@@ -272,6 +273,10 @@ function getDatabase() {
       SELECT 1 FROM long_term_memory_fts f
       WHERE f.memory_id = CAST(m.id AS TEXT) AND f.user_id = CAST(m.user_id AS TEXT)
     )`);
+  const ltmCols = db.prepare("PRAGMA table_info(long_term_memories)").all() as { name: string }[];
+  if (ltmCols.length > 0 && !ltmCols.some((c) => c.name === "rp_character_id")) {
+    db.exec(`CREATE TABLE long_term_memories_v2 (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, mode TEXT NOT NULL DEFAULT 'shared', rp_character_id TEXT NOT NULL DEFAULT '', entity TEXT NOT NULL, attribute TEXT NOT NULL, value TEXT NOT NULL, content TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'general', importance INTEGER NOT NULL DEFAULT 3 CHECK (importance BETWEEN 1 AND 5), created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(user_id, mode, rp_character_id, entity, attribute)); INSERT INTO long_term_memories_v2 (id,user_id,mode,rp_character_id,entity,attribute,value,content,category,importance,created_at,updated_at) SELECT id,user_id,mode,'',entity,attribute,value,content,category,importance,created_at,updated_at FROM long_term_memories; DROP TABLE long_term_memories; ALTER TABLE long_term_memories_v2 RENAME TO long_term_memories;`);
+  }
   globalForMemoryDb.hinaMemoryDb = db;
   return db;
 }
@@ -588,19 +593,20 @@ function toMemory(row: Record<string, unknown>): LongTermMemory {
   };
 }
 
-export function saveLongTermMemory(userId: number, mode: MemoryMode, input: Omit<LongTermMemory, "id">) {
+export function saveLongTermMemory(userId: number, mode: MemoryMode, input: Omit<LongTermMemory, "id">, rpCharacterId = "") {
+  const scopedCharId = mode === "rp" ? rpCharacterId.trim() : "";
   const db = getDatabase();
   const save = db.transaction(() => {
     db.prepare(`INSERT INTO long_term_memories
-      (user_id, mode, entity, attribute, value, content, category, importance)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(user_id, mode, entity, attribute) DO UPDATE SET
+      (user_id, mode, rp_character_id, entity, attribute, value, content, category, importance)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, mode, rp_character_id, entity, attribute) DO UPDATE SET
         value = excluded.value, content = excluded.content, category = excluded.category,
         importance = excluded.importance, updated_at = datetime('now')`)
-      .run(userId, mode, input.entity, input.attribute, input.value, input.content, input.category, input.importance);
+      .run(userId, mode, scopedCharId, input.entity, input.attribute, input.value, input.content, input.category, input.importance);
     const memory = db.prepare(`SELECT * FROM long_term_memories
-      WHERE user_id = ? AND mode = ? AND entity = ? COLLATE NOCASE AND attribute = ? COLLATE NOCASE`)
-      .get(userId, mode, input.entity, input.attribute) as Record<string, unknown>;
+      WHERE user_id = ? AND mode = ? AND rp_character_id = ? AND entity = ? COLLATE NOCASE AND attribute = ? COLLATE NOCASE`)
+      .get(userId, mode, scopedCharId, input.entity, input.attribute) as Record<string, unknown>;
     db.prepare("DELETE FROM long_term_memory_fts WHERE memory_id = ? AND user_id = ?")
       .run(String(memory.id), String(userId));
     db.prepare(`INSERT INTO long_term_memory_fts
@@ -617,7 +623,8 @@ function ftsQuery(query: string) {
   return words.map((word) => `"${word.replaceAll('"', '""')}"*`).join(" OR ");
 }
 
-export function searchLongTermMemories(userId: number, query: string, mode: string, limit = 5) {
+export function searchLongTermMemories(userId: number, query: string, mode: string, limit = 5, rpCharacterId = "") {
+  const scopedCharId = mode === "rp" ? rpCharacterId.trim() : "";
   const db = getDatabase();
   const term = ftsQuery(query);
   const boundedLimit = Math.max(1, Math.min(12, limit));
@@ -627,9 +634,9 @@ export function searchLongTermMemories(userId: number, query: string, mode: stri
     try {
       const rows = db.prepare(`SELECT m.*, bm25(long_term_memory_fts, 0, 0, 2, 1.5, 1.2, 1, 0.7) AS rank
         FROM long_term_memory_fts f JOIN long_term_memories m ON m.id = CAST(f.memory_id AS INTEGER)
-        WHERE long_term_memory_fts MATCH ? AND f.user_id = ? AND m.mode = ?
+        WHERE long_term_memory_fts MATCH ? AND f.user_id = ? AND m.mode = ? AND m.rp_character_id = ?
         ORDER BY rank, m.importance DESC, m.updated_at DESC LIMIT ?`)
-        .all(term, String(userId), mode, candidateLimit) as Record<string, unknown>[];
+        .all(term, String(userId), mode, scopedCharId, candidateLimit) as Record<string, unknown>[];
       ranked = rows.map(toMemory);
     } catch {
       // Exact EAV lookup below remains available if FTS syntax is rejected by SQLite.
@@ -644,8 +651,8 @@ export function searchLongTermMemories(userId: number, query: string, mode: stri
         const like = `%${word.replace(/[\\%_]/g, "\\$&")}%`;
         return [like, like, like, like];
       });
-      const rows = db.prepare(`SELECT * FROM long_term_memories WHERE user_id = ? AND mode = ? AND (${predicates})
-        ORDER BY importance DESC, updated_at DESC LIMIT ?`).all(userId, mode, ...params, candidateLimit * 2) as Record<string, unknown>[];
+      const rows = db.prepare(`SELECT * FROM long_term_memories WHERE user_id = ? AND mode = ? AND rp_character_id = ? AND (${predicates})
+        ORDER BY importance DESC, updated_at DESC LIMIT ?`).all(userId, mode, scopedCharId, ...params, candidateLimit * 2) as Record<string, unknown>[];
       const seen = new Set(ranked.map((memory) => memory.id));
       ranked.push(...rows.map(toMemory).filter((memory) => !seen.has(memory.id)).slice(0, candidateLimit - ranked.length));
     }
@@ -653,7 +660,20 @@ export function searchLongTermMemories(userId: number, query: string, mode: stri
   return ranked.map(memoryForContext).filter((memory): memory is LongTermMemory => Boolean(memory)).slice(0, boundedLimit);
 }
 
-export function searchPastConversationMessages(userId: number, query: string, currentSessionId: string, mode: string, limit = 4) {
+export function listLongTermMemories(userId: number, mode: string, limit = 15, rpCharacterId = ""): LongTermMemory[] {
+  const c = mode === "rp" ? rpCharacterId.trim() : "";
+  const rows = getDatabase().prepare("SELECT * FROM long_term_memories WHERE user_id = ? AND mode = ? AND rp_character_id = ? ORDER BY importance DESC, updated_at DESC LIMIT ?").all(userId, mode, c, Math.max(1, Math.min(50, limit))) as Record<string, unknown>[];
+  return rows.map(toMemory).map(memoryForContext).filter((m): m is LongTermMemory => Boolean(m));
+}
+
+export function deleteLongTermMemory(userId: number, mode: string, memoryId: number, rpCharacterId = ""): boolean {
+  const c = mode === "rp" ? rpCharacterId.trim() : "";
+  const db = getDatabase();
+  return db.transaction(() => { const r = db.prepare("DELETE FROM long_term_memories WHERE id = ? AND user_id = ? AND mode = ? AND rp_character_id = ?").run(memoryId, userId, mode, c); if (r.changes > 0) db.prepare("DELETE FROM long_term_memory_fts WHERE memory_id = ? AND user_id = ?").run(String(memoryId), String(userId)); return r.changes > 0; })();
+}
+
+export function searchPastConversationMessages(userId: number, query: string, currentSessionId: string, mode: string, limit = 4, rpCharacterId = "") {
+  const scopedCharId = mode === "rp" ? rpCharacterId.trim() : "";
   const term = ftsQuery(query);
   if (!term) return [];
   const boundedLimit = Math.max(1, Math.min(12, limit));
@@ -663,9 +683,9 @@ export function searchPastConversationMessages(userId: number, query: string, cu
       FROM chat_message_fts f
       JOIN chat_messages m ON m.id = CAST(f.message_id AS INTEGER)
       JOIN chat_sessions s ON s.user_id = m.user_id AND s.id = m.session_id
-      WHERE chat_message_fts MATCH ? AND f.user_id = ? AND f.session_id != ? AND s.mode = ? AND s.mode_isolated = 1
+      WHERE chat_message_fts MATCH ? AND f.user_id = ? AND f.session_id != ? AND s.mode = ? AND s.mode_isolated = 1 AND (? != 'rp' OR COALESCE(s.rp_character_id, '') = ?)
       ORDER BY rank LIMIT ?`)
-      .all(term, String(userId), currentSessionId, mode, boundedLimit * 5) as {
+      .all(term, String(userId), currentSessionId, mode, mode, scopedCharId, boundedLimit * 5) as {
         role: "user" | "assistant";
         content: string;
         title: string;

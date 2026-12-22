@@ -1,4 +1,5 @@
 "use client";
+import { FontSettingsPanel } from "./FontSettingsPanel";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -700,6 +701,7 @@ export function SettingsModal({
               </button>
             </div>
           </div>
+          <FontSettingsPanel />
           </fieldset>
         </form>
       </div>

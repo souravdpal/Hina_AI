@@ -57,6 +57,31 @@ export interface SearchResponse {
   imageError?: string;
 }
 
+function canonicalUrl(value: string): string {
+  try {
+    const u = new URL(value);
+    u.hash = "";
+    for (const k of [...u.searchParams.keys()]) {
+      if (/^utm_/i.test(k)) u.searchParams.delete(k);
+    }
+    u.searchParams.sort();
+    return u.href;
+  } catch {
+    return value.trim();
+  }
+}
+
+function buildCompactWebQuery(query: string): string | null {
+  const words = query.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 5) return null;
+  const cleaned = query
+    .replace(/\b(?:latest|best|top|please|tell me|show me|what is|who is|high resolution|hd|4k)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.toLowerCase() === query.trim().toLowerCase()) return null;
+  return cleaned;
+}
+
 function filterRelevantImageResults(results: SearchResult[], query: string): SearchResult[] {
   const anchor = imageSearchAnchor(query);
   if (!anchor) return [];
@@ -64,11 +89,11 @@ function filterRelevantImageResults(results: SearchResult[], query: string): Sea
   return results
     .map((result, index) => {
       if (!explicitlyWantsNonPhoto && /\b(?:gif|meme|sticker|emoji|clipart|embroidery|cross.?stitch|icon|logo)\b/i.test(result.title)) return null;
-      if (result.width && result.height && (Math.max(result.width, result.height) < 600 || Math.min(result.width, result.height) < 320)) return null;
+      if (result.width && result.height && (Math.max(result.width, result.height) < 500 || Math.min(result.width, result.height) < 280)) return null;
       const titleHasSubject = imageResultMatches(query, { title: result.title, url: "" });
       const sourceHasSubject = imageResultMatches(query, { ...result, title: "" });
       const imageHasAnchor = new Set((result.imageUrl ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? []).has(anchor);
-      if (!titleHasSubject && !sourceHasSubject) return null;
+      if (!titleHasSubject && !sourceHasSubject && !imageHasAnchor) return null;
       const resolutionScore = result.width && result.height ? Math.min(4, Math.floor(Math.min(result.width, result.height) / 500)) : 0;
       return { result, index, score: (titleHasSubject ? 4 : 0) + (sourceHasSubject ? 2 : 0) + (imageHasAnchor ? 1 : 0) + resolutionScore };
     })
@@ -105,7 +130,7 @@ function normalizeResults(data: unknown, kind: SearchKind, limit: number): Searc
     const thumbnailUrl = safeHttpUrl(raw.thumbnail ?? raw.thumbnail_url ?? raw.thumbnail_src) ?? imageUrl;
     if (kind === "images" && !imageUrl) continue;
     if (!url && !imageUrl) continue;
-    const unique = kind === "images" ? imageUrl! : url!;
+    const unique = canonicalUrl(kind === "images" ? imageUrl! : url!);
     if (seen.has(unique)) continue;
     seen.add(unique);
     results.push({
@@ -122,6 +147,29 @@ function normalizeResults(data: unknown, kind: SearchKind, limit: number): Searc
     if (results.length >= limit) break;
   }
   return results;
+}
+
+function mergeWebResults(batches: SearchResult[][], limit: number): SearchResult[] {
+  const byUrl = new Map<string, SearchResult>();
+  for (const batch of batches) {
+    for (const item of batch) {
+      const key = canonicalUrl(item.url);
+      const existing = byUrl.get(key);
+      if (!existing) {
+        byUrl.set(key, item);
+        continue;
+      }
+      byUrl.set(key, {
+        ...existing,
+        title: item.title.length > existing.title.length ? item.title : existing.title,
+        content: item.content.length > existing.content.length ? item.content : existing.content,
+        imageUrl: existing.imageUrl || item.imageUrl,
+        thumbnailUrl: existing.thumbnailUrl || item.thumbnailUrl,
+        publishedDate: existing.publishedDate || item.publishedDate,
+      });
+    }
+  }
+  return [...byUrl.values()].slice(0, limit);
 }
 
 function addSearchPath(base: string) {
@@ -179,24 +227,27 @@ export async function searchForUser(
     };
   }
 
-  let data: Record<string, unknown>;
-  let provider = "Multi-engine web search";
-  if (settings.searchProvider === "custom") {
+  const webQueries = [normalizedQuery];
+  const compactWeb = buildCompactWebQuery(normalizedQuery);
+  if (compactWeb) webQueries.push(compactWeb);
+
+  const runCustom = async (q: string) => {
     if (!settings.searchApiUrl?.trim()) throw new Error("Add a search endpoint in Settings.");
     const endpoint = addSearchPath(settings.searchApiUrl.trim()).toString();
     const response = await fetchProviderWithRetry(() => fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(configuredKey ? { Authorization: `Bearer ${configuredKey}` } : {}) },
-      body: JSON.stringify({ query: normalizedQuery, max_results: limit, topic: "general", kind, include_images: false, include_answer: true }),
-      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({ query: q, max_results: limit, topic: "general", kind: "web", include_images: true, include_answer: true }),
+      signal: AbortSignal.timeout(9000),
       cache: "no-store",
-    }), { maxWaitMs: 90_000 });
+    }), { maxWaitMs: 12_000 });
     if (!response.ok) throw new Error(`Custom search returned ${response.status}. ${(await response.text()).slice(0, 300)}`);
-    data = (await response.json()) as Record<string, unknown>;
-    provider = "Custom search";
-  } else {
+    return (await response.json()) as Record<string, unknown>;
+  };
+
+  const runDdg = async (q: string) => {
     const raw = await runSkillFunction("live", "web", "search_text", {
-      query: normalizedQuery.slice(0, 256),
+      query: q.slice(0, 256),
       max_results: limit,
       safesearch: "moderate",
       backend: "all",
@@ -204,16 +255,46 @@ export async function searchForUser(
     const bridge = JSON.parse(raw) as Record<string, unknown>;
     if (bridge.ok !== true) throw new Error(typeof bridge.error === "string" ? bridge.error : "The DDG skill bridge could not run the search function.");
     if (!bridge.result || typeof bridge.result !== "object") throw new Error("The DDG search skill returned an empty result.");
-    data = bridge.result as Record<string, unknown>;
+    const data = bridge.result as Record<string, unknown>;
     if (data.ok === false) throw new Error(typeof data.error === "string" ? data.error : "The DDG search skill failed.");
+    return data;
+  };
+
+  // Run primary + compact web queries concurrently and merge unique URLs
+  const tasks: Array<Promise<{ provider: string; data: Record<string, unknown> }>> = [];
+  if (settings.searchProvider === "custom") {
+    for (const q of webQueries) tasks.push(runCustom(q).then((data) => ({ provider: "Custom search", data })));
+    tasks.push(runDdg(normalizedQuery).then((data) => ({ provider: "Multi-engine web search", data })));
+  } else {
+    for (const q of webQueries) tasks.push(runDdg(q).then((data) => ({ provider: "Multi-engine web search", data })));
   }
+
+  const settled = await Promise.allSettled(tasks);
+  const batches: SearchResult[][] = [];
+  let answer = "";
+  const okProviders: string[] = [];
+  let firstError: Error | undefined;
+
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") {
+      const { provider, data } = outcome.value;
+      okProviders.push(stringValue(data.provider) || provider);
+      if (!answer && stringValue(data.answer)) answer = stringValue(data.answer);
+      batches.push(normalizeResults(data, "web", limit));
+    } else if (!firstError) {
+      firstError = outcome.reason instanceof Error ? outcome.reason : new Error("Web search failed.");
+    }
+  }
+
+  const merged = mergeWebResults(batches, limit);
+  if (!merged.length && firstError) throw firstError;
 
   return {
     query: normalizedQuery,
-    kind,
-    provider: stringValue(data.provider) || provider,
-    answer: stringValue(data.answer) || undefined,
-    results: normalizeResults(data, kind, limit),
+    kind: "web",
+    provider: [...new Set(okProviders)].slice(0, 2).join(" + ") || "Multi-engine web search",
+    answer: answer || undefined,
+    results: merged,
   };
 }
 
@@ -225,14 +306,36 @@ export async function searchWebWithImages(
   imageQuery = query,
   visionOptions?: VisionSearchOptions,
 ): Promise<SearchResponse> {
-  const web = await searchForUser(userId, query, "web");
-  events?.onWebResults?.(web);
+  const targetImageLimit = imageLimit ?? requestedImageCount(imageQuery) ?? 8;
   events?.onImageSearch?.();
-  try {
-    const images = await searchForUser(userId, imageQuery, "images", imageLimit ?? requestedImageCount(imageQuery) ?? 8, visionOptions);
+
+  // Run web search AND Hina Vision image search concurrently
+  const [webOutcome, imgOutcome] = await Promise.allSettled([
+    searchForUser(userId, query, "web"),
+    searchForUser(userId, imageQuery, "images", targetImageLimit, visionOptions),
+  ]);
+
+  if (webOutcome.status === "rejected") {
+    throw webOutcome.reason instanceof Error ? webOutcome.reason : new Error("Web search failed.");
+  }
+
+  const web = webOutcome.value;
+  events?.onWebResults?.(web);
+
+  const embeddedImages = filterRelevantImageResults(
+    web.results.filter((item) => item.imageUrl || item.thumbnailUrl),
+    imageQuery,
+  ).slice(0, targetImageLimit);
+
+  if (imgOutcome.status === "fulfilled" && imgOutcome.value.results.length > 0) {
+    const images = imgOutcome.value;
+    // Merge any unique embedded web images if Vision came back short
+    const seen = new Set(images.results.map((r) => canonicalUrl(r.imageUrl || r.thumbnailUrl || r.url)));
+    const extra = embeddedImages.filter((r) => !seen.has(canonicalUrl(r.imageUrl || r.thumbnailUrl || r.url)));
+    const combined = [...images.results, ...extra].slice(0, targetImageLimit);
     return {
       ...web,
-      imageResults: images.results,
+      imageResults: combined,
       imageProvider: images.provider,
       imageQuery: images.query,
       imageSearchId: images.searchId,
@@ -241,16 +344,19 @@ export async function searchWebWithImages(
       imageSpec: images.spec,
       imageProviderStats: images.providerStats,
     };
-  } catch (error) {
-    const embeddedImages = filterRelevantImageResults(web.results.filter((item) => item.imageUrl || item.thumbnailUrl), imageQuery).slice(0, imageLimit ?? requestedImageCount(imageQuery) ?? 6);
-    return {
-      ...web,
-      imageResults: embeddedImages,
-      imageProvider: web.provider,
-      imageQuery,
-      ...(embeddedImages.length < 4 ? { imageError: error instanceof Error ? error.message : "Image search is unavailable." } : {}),
-    };
   }
+
+  const errMsg = imgOutcome.status === "rejected"
+    ? (imgOutcome.reason instanceof Error ? imgOutcome.reason.message : "Image search is unavailable.")
+    : undefined;
+
+  return {
+    ...web,
+    imageResults: embeddedImages,
+    imageProvider: web.provider,
+    imageQuery,
+    ...(embeddedImages.length === 0 && errMsg ? { imageError: errMsg } : {}),
+  };
 }
 
 export function requestedImageCount(query: string): number | undefined {

@@ -130,6 +130,7 @@ export function VisionGallery({
     handledNonce: 0,
   });
   const [loadingMore, setLoadingMore] = useState(false);
+  const [heroIndex, setHeroIndex] = useState(0);
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const carouselRef = useRef<HTMLDivElement>(null);
@@ -177,13 +178,18 @@ export function VisionGallery({
   const canRevealLocal = effectiveVisibleCount < visibleList.length;
   const canLoadMore = canRevealLocal || (hasMore && Boolean(activeSearchId));
 
-  const resolved = resolveGalleryPresentation(presentation, renderedItems);
+  const effectivePresentation =
+    renderedItems.length === 1
+      ? { ...presentation, layout: "hero" as const, columns: 1 as const, size: presentation?.size ?? ("large" as const) }
+      : presentation;
+  const resolved = resolveGalleryPresentation(effectivePresentation, renderedItems);
   const aspectClass = ratioToCssClass(resolved.ratio);
 
+  const isSingle = renderedItems.length === 1;
   const widthClass =
     resolved.size === "compact"
       ? "max-w-lg"
-      : resolved.size === "large"
+      : resolved.size === "large" || (isSingle && resolved.ratio === "16:9")
         ? "max-w-3xl"
         : "max-w-2xl";
 
@@ -371,7 +377,7 @@ export function VisionGallery({
             alt={item.title}
             recoveryQuery={search.query}
             loading={index < 3 ? "eager" : "lazy"}
-            className="h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03]"
+            className="h-full w-full object-cover object-top transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.03]"
             fallbackClassName="h-full min-h-40 w-full"
             onImageClick={() => handleOpen(index)}
           />
@@ -452,35 +458,113 @@ export function VisionGallery({
         </p>
       )}
 
-      {resolved.layout === "hero" ? (
-        <div className="space-y-2.5">
-          {renderCard(renderedItems[0], 0)}
-          {renderedItems.length > 1 && (
-            <div className="flex gap-2 overflow-x-auto pb-1 chat-scroll">
-              {renderedItems.slice(1).map((item, idx) => (
-                <button
-                  key={`${item.id ?? item.url}-thumb-${idx}`}
-                  type="button"
-                  onClick={() => handleOpen(idx + 1)}
-                  className="group relative h-16 w-24 shrink-0 overflow-hidden rounded-xl bg-zinc-100 ring-1 ring-black/5 transition hover:ring-zinc-400/50 dark:bg-zinc-900 dark:ring-white/10"
-                >
-                  <ProtectedImage
-                    src={item.thumbnailUrl || item.imageUrl}
-                    fallbackSrc={item.imageUrl}
-                    referer={item.url}
-                    alt={item.title}
-                    recoveryQuery={search.query}
-                    loading="lazy"
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    fallbackClassName="h-full w-full"
-                    onImageClick={() => handleOpen(idx + 1)}
-                  />
-                </button>
-              ))}
+      {resolved.layout === "hero" ? (() => {
+        const heroPool = visibleList.slice(0, 12);
+        const safeHeroIdx = Math.min(heroIndex, Math.max(0, heroPool.length - 1));
+        const heroItem = heroPool[safeHeroIdx];
+        const heroSaved = Boolean(heroItem.id && savedIds.has(heroItem.id));
+        const heroOriginal = heroItem.imageUrl || heroItem.thumbnailUrl || heroItem.url;
+        const heroCaption = cleanCaption(heroItem.title);
+        const heroRes = heroItem.width && heroItem.height ? `${heroItem.width} × ${heroItem.height}` : "";
+        return (
+          <div className="space-y-3">
+            {/* Liquid glassmorphic hero frame */}
+            <div className="group relative rounded-[28px] bg-white/55 p-1.5 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.45)] ring-1 ring-black/10 backdrop-blur-2xl dark:bg-white/[0.045] dark:ring-white/15">
+              <div className={`relative w-full overflow-hidden rounded-[22px] bg-zinc-200/70 dark:bg-zinc-900 ${aspectClass}`}>
+                <ProtectedImage
+                  src={heroItem.imageUrl || heroItem.thumbnailUrl}
+                  fallbackSrc={heroItem.thumbnailUrl}
+                  referer={heroItem.url}
+                  alt={heroItem.title}
+                  recoveryQuery={search.query}
+                  loading="eager"
+                  className="h-full w-full object-cover object-top transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.02]"
+                  fallbackClassName="h-full min-h-64 w-full"
+                  onImageClick={() => handleOpen(safeHeroIdx)}
+                />
+
+                {/* Top-right frosted glass actions */}
+                <div className="absolute right-3 top-3 z-[2] flex items-center gap-1.5">
+                  <a
+                    href={heroOriginal}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open full resolution"
+                    onClick={(event) => event.stopPropagation()}
+                    className="rounded-full bg-black/45 p-2 text-white/95 ring-1 ring-white/20 backdrop-blur-xl transition hover:bg-black/70"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleToggleSave(heroItem);
+                    }}
+                    title={heroSaved ? "Saved" : "Save image"}
+                    aria-pressed={heroSaved}
+                    className={`rounded-full p-2 ring-1 backdrop-blur-xl transition ${
+                      heroSaved
+                        ? "bg-amber-500/80 text-white ring-amber-300/40"
+                        : "bg-black/45 text-white/95 ring-white/20 hover:bg-black/70"
+                    }`}
+                  >
+                    <Bookmark className={`h-3.5 w-3.5 ${heroSaved ? "fill-current" : ""}`} />
+                  </button>
+                </div>
+
+                {/* Bottom frosted caption + resolution pill */}
+                {(heroCaption || heroRes) && (
+                  <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-end justify-between gap-2">
+                    {heroCaption && (
+                      <span className="max-w-[75%] truncate rounded-full bg-black/40 px-3.5 py-1.5 text-[12px] font-medium text-white/95 ring-1 ring-white/15 backdrop-blur-xl">
+                        {heroCaption}
+                      </span>
+                    )}
+                    {heroRes && (
+                      <span className="shrink-0 rounded-full bg-black/40 px-2.5 py-1 text-[11px] font-medium tabular-nums text-white/85 ring-1 ring-white/15 backdrop-blur-xl">
+                        {heroRes}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          )}
-        </div>
-      ) : resolved.layout === "carousel" ? (
+
+            {visibleList.length > 1 && (
+              <div className="flex gap-2.5 overflow-x-auto px-2 pb-1 pt-0.5 hina-no-scrollbar hina-edge-fade-x">
+                {visibleList.slice(0, 12).map((item, idx) => {
+                  const active = idx === safeHeroIdx;
+                  return (
+                    <button
+                      key={`${item.id ?? item.url}-thumb-${idx}`}
+                      type="button"
+                      onClick={() => setHeroIndex(idx)}
+                      className={`group relative h-16 w-24 shrink-0 overflow-hidden rounded-2xl transition-all duration-200 ${
+                        active
+                          ? "scale-[1.03] ring-2 ring-white/90 shadow-[0_8px_22px_-6px_rgba(0,0,0,0.55)]"
+                          : "opacity-65 ring-1 ring-black/10 hover:scale-[1.02] hover:opacity-100 dark:ring-white/12"
+                      }`}
+                    >
+                      <ProtectedImage openOnClick={false}
+                        src={item.thumbnailUrl || item.imageUrl}
+                        fallbackSrc={item.imageUrl}
+                        referer={item.url}
+                        alt={item.title}
+                        recoveryQuery={search.query}
+                        loading="lazy"
+                        className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+                        fallbackClassName="h-full w-full"
+                        onImageClick={() => setHeroIndex(idx)}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })() : resolved.layout === "carousel" ? (
         <div className="group/carousel relative">
           <div
             ref={carouselRef}

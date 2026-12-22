@@ -15,7 +15,7 @@ const CATEGORY_EXPANSIONS: Record<ImageCategory, string[]> = {
   general: ["photography", "high resolution photo"],
 };
 
-const DEFAULT_EXCLUSION_NEGATIVES = ["meme", "gif", "fanart", "collage", "wallpaper"];
+const DEFAULT_EXCLUSION_NEGATIVES = ["meme", "gif", "fanart", "collage"];
 
 const TITLE_NOISE_WORDS = new Set([
   "the", "and", "for", "with", "from", "that", "this", "are", "was", "were", "has", "have", "had",

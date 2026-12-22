@@ -1,13 +1,19 @@
 import type { ImageQuerySpec, VisionImageResult, VisionProviderStatus } from "../types";
 import type { ImageSearchProvider, MultiProviderSearchResult } from "./types";
 import { bingImageProvider } from "./bing";
+import { bingDirectImageProvider } from "./bing-direct";
 import { createCustomImageProvider } from "./custom";
 import { ddgsImageProvider } from "./ddgs";
 import { googleImageProvider } from "./google";
 import { pexelsImageProvider } from "./pexels";
 import { unsplashImageProvider } from "./unsplash";
 import { wikimediaImageProvider } from "./wikimedia";
+import { openverseImageProvider } from "./openverse";
+import { alphacodersImageProvider } from "./alphacoders";
+import { scrapeImagesFromWebPages } from "./web-scrape";
 import { normalizeImageUrl } from "../deduplication";
+
+const PER_PROVIDER_TIMEOUT_MS = 10500;
 
 export function availableImageProviders(
   settings: { searchProvider?: string; searchApiUrl?: string; searchApiKey?: string } = {},
@@ -20,10 +26,13 @@ export function availableImageProviders(
     providers.push(createCustomImageProvider(settings.searchApiUrl.trim(), settings.searchApiKey?.trim() ?? ""));
   }
   if (bingImageProvider.isConfigured()) providers.push(bingImageProvider);
+  if (bingDirectImageProvider.isConfigured()) providers.push(bingDirectImageProvider);
   if (googleImageProvider.isConfigured()) providers.push(googleImageProvider);
   if (unsplashImageProvider.isConfigured()) providers.push(unsplashImageProvider);
   if (pexelsImageProvider.isConfigured()) providers.push(pexelsImageProvider);
   if (wikimediaImageProvider.isConfigured()) providers.push(wikimediaImageProvider);
+  if (openverseImageProvider.isConfigured()) providers.push(openverseImageProvider);
+  if (alphacodersImageProvider.isConfigured()) providers.push(alphacodersImageProvider);
   if (ddgsImageProvider.isConfigured()) providers.push(ddgsImageProvider);
   const preferredId = settings.searchProvider === "custom" ? "custom" : "ddgs";
   const preferredIndex = providers.findIndex((provider) => provider.id === preferredId);
@@ -43,6 +52,37 @@ export function allRegisteredProviders(): Array<{ id: string; name: string; conf
   ];
 }
 
+function buildCompactQuery(query: string): string | null {
+  const cleaned = query
+    .replace(/\b(?:high\s*resolution|high\s*res|hd|uhd|4k|8k|wall?a?p+e?r?s?|walpapers?|backgrounds?|desktop|lockscreen|aesthetic|photography|photoshoot|editorial|magazine|outfits?|clothes|fashion|style|looks?|red\s*carpet|images?|photos?|pictures?|pics?)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words = cleaned.split(" ").filter(Boolean);
+  if (!words.length) return null;
+  const short = words.slice(0, 3).join(" ");
+  return short.toLowerCase() === query.trim().toLowerCase() ? null : short;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+function resolutionArea(item: VisionImageResult): number {
+  return (item.width ?? 0) * (item.height ?? 0);
+}
+
 export async function searchAcrossProviders(options: {
   queries: string[];
   spec: ImageQuerySpec;
@@ -53,88 +93,119 @@ export async function searchAcrossProviders(options: {
   excludeImageUrls?: string[];
 }): Promise<MultiProviderSearchResult> {
   const providers = availableImageProviders(options.settings, options.providers);
-  const queries = options.queries.slice(0, 3);
-  if (!providers.length || !queries.length) {
+  const rawQueries = options.queries.map((q) => q.trim()).filter(Boolean);
+  if (!providers.length || !rawQueries.length) {
     return { results: [], statuses: [], noCache: false };
   }
 
-  const results: VisionImageResult[] = [];
-  const statusMap = new Map<string, VisionProviderStatus>();
-  let noCache = false;
-  const seenImageUrls = new Set((options.excludeImageUrls ?? []).map(normalizeImageUrl));
+  // Always include a crisp 2-3 word fallback alongside the main query so long prompts never return 0
+  const querySet = new Set<string>(rawQueries.slice(0, 2));
+  const compact = buildCompactQuery(rawQueries[0]);
+  if (compact) querySet.add(compact);
+  const queries = [...querySet].slice(0, 3);
 
-  const runProviderQueries = async (provider: ImageSearchProvider, providerQueries: string[]) => {
-    const settled = await Promise.allSettled(providerQueries.map(async (query) => {
-      const started = Date.now();
-      const response = await provider.search({
-        query,
-        spec: options.spec,
-        limit: options.limitPerProvider,
-        page: options.page ?? 1,
-      });
-      return { durationMs: Date.now() - started, response };
-    }));
+  const mergedByUrl = new Map<string, VisionImageResult>();
+  const excludedUrls = new Set((options.excludeImageUrls ?? []).map(normalizeImageUrl));
+  const statuses: VisionProviderStatus[] = [];
+  let noCache = false;
+
+  const runProvider = async (provider: ImageSearchProvider) => {
+    const started = Date.now();
+    // Primary provider gets up to 2 queries; alternate providers get 1-2 focused queries in parallel
+    const pinterestQuery = `site:pinterest.com ${compact || rawQueries[0]}`.slice(0, 180);
+    const targetQueries =
+      provider.id === "wikimedia" && compact
+        ? [compact]
+        : provider.id === "bing-direct"
+          ? [...new Set([...queries.slice(0, 2), pinterestQuery])]
+          : queries.slice(0, 2);
+
+    const settled = await Promise.allSettled(
+      targetQueries.map((query) =>
+        withTimeout(
+          provider.search({
+            query,
+            spec: options.spec,
+            limit: options.limitPerProvider,
+            page: options.page ?? 1,
+          }),
+          PER_PROVIDER_TIMEOUT_MS,
+          provider.name,
+        ),
+      ),
+    );
 
     let count = 0;
-    let durationMs = 0;
     let providerName = provider.name;
     let error: string | undefined;
+
     for (const outcome of settled) {
       if (outcome.status === "fulfilled") {
-        const { response } = outcome.value;
-        durationMs = Math.max(durationMs, outcome.value.durationMs);
+        const response = outcome.value;
         providerName = response.provider || providerName;
         if (provider.noCache || response.noCache) noCache = true;
         for (const result of response.results) {
           const key = normalizeImageUrl(result.imageUrl);
-          if (!key || seenImageUrls.has(key)) continue;
-          seenImageUrls.add(key);
-          results.push(result);
+          if (!key || excludedUrls.has(key)) continue;
+          const existing = mergedByUrl.get(key);
+          // Keep the higher-resolution duplicate when two providers return the same URL
+          if (!existing || resolutionArea(result) > resolutionArea(existing)) {
+            mergedByUrl.set(key, result);
+          }
           count++;
         }
       } else {
         error = outcome.reason instanceof Error ? outcome.reason.message : "Provider failed";
       }
     }
-    statusMap.set(provider.id, {
+
+    statuses.push({
       id: provider.id,
       name: providerName,
       configured: true,
       ok: count > 0 || !error,
       count,
-      durationMs,
+      durationMs: Date.now() - started,
       ...(count === 0 && error ? { error } : {}),
     });
-    return count;
   };
 
-  const shortSubjectQuery = (options.spec.subject || queries[0] || "")
-    .replace(/\b(?:high resolution|high quality|editorial|photography|magazine|portrait|fashion|hd|4k|uhd|official|wallpaper|photo|photos|picture|pictures|image|images)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .split(" ")
-    .slice(0, 5)
-    .join(" ");
+  // Fan out across ALL configured providers concurrently
+  await Promise.allSettled(providers.map(runProvider));
 
-  const compactQueries = [...new Set([
-    ...queries.map((q) => q.split(/\s+/).slice(0, 6).join(" ")),
-    ...(shortSubjectQuery ? [shortSubjectQuery] : []),
-  ].filter(Boolean))];
-
-  const primary = providers[0];
-  let totalCount = await runProviderQueries(primary, compactQueries.slice(0, 2));
-  const fallbackTarget = Math.max(8, Math.ceil(options.limitPerProvider * 0.6));
-
-  // If bloated query returned 0 or too few, retry the crisp short subject query on primary
-  if (totalCount < 4 && shortSubjectQuery && !compactQueries.slice(0, 2).includes(shortSubjectQuery)) {
-    totalCount += await runProviderQueries(primary, [shortSubjectQuery]);
+  // Stage 2: If Stage 1 parallel fan-out came back thin (< 4), scrape top web pages for og:image / content images
+  if (mergedByUrl.size < 4) {
+    const started = Date.now();
+    try {
+      const scraped = await scrapeImagesFromWebPages(compact || rawQueries[0], options.limitPerProvider);
+      let added = 0;
+      for (const item of scraped) {
+        const key = normalizeImageUrl(item.imageUrl);
+        if (!key || excludedUrls.has(key) || mergedByUrl.has(key)) continue;
+        mergedByUrl.set(key, item);
+        added++;
+      }
+      statuses.push({
+        id: "web-scrape",
+        name: "Web Page Image Extractor",
+        configured: true,
+        ok: added > 0,
+        count: added,
+        durationMs: Date.now() - started,
+      });
+    } catch (err) {
+      statuses.push({
+        id: "web-scrape",
+        name: "Web Page Image Extractor",
+        configured: true,
+        ok: false,
+        count: 0,
+        durationMs: Date.now() - started,
+        error: err instanceof Error ? err.message : "Web scrape failed",
+      });
+    }
   }
 
-  // Try alternate provider with the clean short query when primary is still thin
-  if (totalCount < fallbackTarget && providers[1]) {
-    await runProviderQueries(providers[1], [shortSubjectQuery || compactQueries[0]]);
-  }
-
-  const statuses = [...statusMap.values()];
+  const results = [...mergedByUrl.values()];
   return { results, statuses, noCache };
 }

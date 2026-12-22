@@ -106,7 +106,7 @@ export function ChatSidebar({
               onNewChat();
               onCloseMobile();
             }}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 dark:bg-white px-3.5 py-2.5 text-sm font-medium text-white dark:text-zinc-900 shadow-xs hover:bg-zinc-800 dark:hover:bg-zinc-100 active:scale-[0.99] transition-all"
+            className="hina-chip flex w-full items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 text-sm font-medium active:scale-[0.99]"
           >
             <Plus className="h-4 w-4" />
             <span>New Chat</span>
