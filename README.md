@@ -1,16 +1,38 @@
-# Hina
+# Hina v6
 
-Hina is a self-hosted, mode-aware chat app built with Next.js. It supports streamed AI conversations, configurable model and search providers, Python skills, image search, voice, chess, and local file workflows. Chat accounts, settings, and conversation data are stored locally.
+Hina is a self-hosted, mode-aware chat app built with Next.js. It supports streamed AI conversations, configurable model and search providers, Python skills, Vision image galleries, local video playback, voice, chess, strict RP memory isolation, and a read-only + risk-gated local PC bridge. Chat accounts, settings, and conversation data are stored locally.
+
+## What's new in v6
+
+### Local PC Bridge & Inline Chat Gallery
+- **My PC (Read-Only) Explorer**: Browse, preview, and search configured folders (`Settings → Read-only host paths`) directly from the header `•••` menu. Sensitive paths (`.ssh`, `.gnupg`, `.aws`, `.env`, keys, credentials) are blocked automatically.
+- **Smart File Search**: Skips hidden dot-directories, prioritizes user media folders (`Downloads`, `Pictures`, `Videos`, `Desktop`, `Documents`), supports multi-word queries, and sorts media newest-first.
+- **Inline Media Rendering**: Local images found by `search_pc_files` / `list_pc_files` render directly inside Hina's **VisionGallery** (hero view, horizontal thumbnail strip, lightbox), and videos render as inline playable cards streamed via `/api/pc/stream` with HTTP Range support.
+
+### Risk-Based Host Command Approval (White / Yellow / Red)
+Commands executed on the host PC through `run_pc_command` and `POST /api/pc/exec` are classified before execution and surfaced through Hina's interactive **PermissionCard**:
+- **White (`low` — Read / Safe)**: Allowlisted inspection commands (`ls`, `find`, `grep`, `cat`, `head`, `tail`, `wc`, `du`, `df`, `uname`, `free`, `ps`, `pwd`, `whoami`, `date`, `file`, `stat`, `printenv`, read-only `git`) run immediately.
+- **Yellow (`medium` — Caution / Modify)**: Commands that change files or desktop settings (e.g. `gsettings`, `feh`, `cp`, `mv`, `mkdir`) pause and show a yellow **Allow & run / Deny** card in chat with live exit code and stdout/stderr output once approved.
+- **Red (`high` — High Risk / Destructive)**: Commands involving `rm`, `sudo`, `dd`, `kill`, `systemctl`, pipe-to-shell, or system-path writes display a red warning **Allow & run / Deny** card requiring explicit approval.
+- Host desktop environment (`$XDG_CURRENT_DESKTOP`) is passed to the tool response so Hina can use concise one-line shell commands instead of long inline scripts.
+
+### Vision, Video & Music
+- **Hina Vision Galleries**: Obsidian-glass hero layout with a scrollable horizontal thumbnail strip, fuzzy anchor matching, wallpaper query support, streaming-safe tag parsing, and portal-based image lightboxes.
+- **Local Video Player**: Upgraded HLS pipeline with 6-second segments, sliding-window `.ts` eviction, 64 KB HTTP Range passthrough on `/stream/`, and frame-accurate `libx264 -preset ultrafast -tune zerolatency` transcoding.
+- **YouTube & Music**: Resilient decision-model fallback routing for video queries and a `TrackListCard` UI for music result lists (refresh suggestions, inline search, and stop controls).
+
+### Memory Isolation & UI/UX
+- **Strict Mode & RP Memory Isolation**: `long_term_memories` are scoped by `(user_id, mode, rp_character_id)` with `list_long_term_memory` and `delete_long_term_memory` support and cross-mode blocking in RP mode.
+- **Obsidian / Frost Glass UI**: Collapsible `•••` header menu (Search, Voice call, Skill Lab, Characters, My PC, Export `.md`, Light/Dark mode, Settings), compact mobile-friendly mode selector, RP Quick Bar in chat input, custom Font Settings panel, mobile `100dvh` polish, and Markdown chat export.
 
 ## Requirements
 
 - Node.js compatible with Next.js 16
 - npm
 - Python 3 for executable skills
-- Optional: Stockfish for chess and `requirements.txt` packages for Python skills
+- Optional: `ffmpeg` for local video playback, Stockfish for chess, and `requirements.txt` packages for Python skills
 
 ## Run locally
-
 ```bash
 ./hina.sh run
 ```
@@ -23,14 +45,17 @@ The runner prefers port `3000`. If that port is occupied or reserved, it selects
 
 ## Configure
 
-Sign in and open Settings to configure the chat model endpoint and credentials. Search and image-search providers can also be configured there or with the provider environment variables used by the server.
+Sign in and open **Settings** to configure:
 
-Set Hina's identity and voice in Settings → Hina Persona. It is stored with the signed-in account's local settings instead of a repository prompt file.
+* Chat model endpoint, credentials, and optional decision model.
+* Search and image-search providers (or via server environment variables).
+* **Hina Persona** (identity and voice stored per signed-in account).
+* **Read-only host paths** for the Local PC Bridge (e.g. `~/Downloads`, `~/Pictures`, `~/Videos`).
+* **Typography & Fonts** in the Font Settings panel.
 
-Set `JWT_SECRET` (or `AUTH_SECRET`) to a long, random value before exposing the app outside a local development environment. The current code includes a development fallback, so deployments must set a secret explicitly. Keep `.env` files, API keys, logs, and database files out of commits.
+Set `JWT_SECRET` (or `AUTH_SECRET`) to a long, random value (32+ characters; `hina.sh` / `hina-live.sh` support 64-char secrets) before exposing the app outside a local development environment. Keep `.env` files, API keys, logs, and database files out of commits.
 
 Install Python skill dependencies into the Python environment used by the app:
-
 ```bash
 python -m pip install -r requirements.txt
 ```
@@ -38,7 +63,6 @@ python -m pip install -r requirements.txt
 To use Stockfish, install it separately and ensure the executable is on `PATH`. If needed, set `STOCKFISH_PATH` when starting the app.
 
 ## Common commands
-
 ```bash
 ./hina.sh run               # setup and launch the development server
 ./hina.sh build             # build for production
@@ -55,6 +79,7 @@ To use Stockfish, install it separately and ensure the executable is on `PATH`. 
 ./hina.sh tunnel link       # print the currently running tunnel URL
 ./hina.sh help              # list all commands
 npm run lint                # lint the project
+npx tsc --noEmit            # type-check the project
 ```
 
 ### Service mode
@@ -69,16 +94,16 @@ Use `./hina.sh docker logs --follow` to inspect container output and `./hina.sh 
 
 ### Cloudflare Tunnel
 
-Install `cloudflared`, set a strong `JWT_SECRET` or `AUTH_SECRET` (at least 32 characters), start Hina, then run `./hina.sh tunnel start`. The runner prints the Quick Tunnel URL; use `./hina.sh tunnel link` to retrieve the current URL later. In chat, ask Hina for its current tunnel link; the `tunnel-link` skill checks the live process and does not reuse stale URLs. Use `./hina.sh tunnel stop` to close it.
+Install `cloudflared`, set a strong `JWT_SECRET` or `AUTH_SECRET` (at least 32 characters), start Hina, then run `./hina.sh tunnel start` (or use `./hina-live.sh`). The runner prints the Quick Tunnel URL; use `./hina.sh tunnel link` to retrieve the current URL later. In chat, ask Hina for its current tunnel link; the `tunnel-link` skill checks the live process and does not reuse stale URLs. Use `./hina.sh tunnel stop` to close it.
 
 The Quick Tunnel URL is public. Hina's login still applies, but share the URL only with people you intend to reach the app.
 
 ## Project notes
 
-- `project.md` is the codebase map and change guide.
-- `skills/README.md` explains how to add Python and instruction-only skills.
-- `AGENTS.md` contains repository-specific instructions.
-- Local uploads, generated files, logs, and the SQLite database belong in ignored runtime paths, not commits.
+* `project.md` is the codebase map and change guide.
+* `skills/README.md` explains how to add Python and instruction-only skills.
+* `AGENTS.md` contains repository-specific instructions.
+* Local uploads, generated files, logs, and the SQLite database belong in ignored runtime paths, not commits.
 
 ## License
 
