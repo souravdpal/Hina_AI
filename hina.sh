@@ -3,10 +3,37 @@ set -Eeuo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 MODE="${1:-dev}"
-[[ "$MODE" == "dev" || "$MODE" == "prod" ]] || {
-  echo "Usage: ./hina-live.sh [dev|prod]" >&2
-  exit 1
+LEGACY_BUILD_ARGS=0
+if [[ "$#" -eq 3 && "$1" == "npm" && "$2" == "run" && "$3" == "build" ]]; then
+  MODE="build"
+  LEGACY_BUILD_ARGS=1
+fi
+usage() {
+  cat <<'USAGE'
+Usage: ./hina.sh [command]
+
+Commands:
+  dev      Start Hina in development mode with a Cloudflare Quick Tunnel (default)
+  build    Create a Next.js production build (also accepts: npm run build)
+  prod     Start the production build with a Cloudflare Quick Tunnel
+           Builds automatically when no production build is present
+  help     Show this help
+USAGE
 }
+
+case "$MODE" in
+  help|-h|--help)
+    usage
+    exit 0
+    ;;
+  dev|prod|build) ;;
+  *)
+  usage >&2
+  exit 1
+  ;;
+esac
+
+[[ "$#" -le 1 || "$LEGACY_BUILD_ARGS" -eq 1 ]] || { usage >&2; exit 1; }
 
 RUN_DIR="$ROOT_DIR/.hina-run"
 VENV_DIR="$ROOT_DIR/.venv"
@@ -14,8 +41,6 @@ TUNNEL_LOG="$RUN_DIR/tunnel-live.log"
 APP_LOG="$RUN_DIR/app-live.log"
 TUNNEL_STATE_DIR="$RUN_DIR/tunnel-state"
 TUNNEL_URL_FILE="$TUNNEL_STATE_DIR/tunnel.url"
-
-mkdir -p "$RUN_DIR" "$TUNNEL_STATE_DIR"
 
 # ============================================================================
 # Colors (TTY-aware)
@@ -38,9 +63,20 @@ die()  { printf '%s✗ ERROR:%s %s\n' "$C_RED$C_BOLD" "$C_RESET" "$*" >&2; exit 
 # ============================================================================
 command -v node >/dev/null 2>&1 || die "Node.js is required."
 command -v npm >/dev/null 2>&1 || die "npm is required."
+[[ -f "$ROOT_DIR/package.json" ]] || die "Place hina.sh inside your Hina_AI project root."
+
+if [[ "$MODE" == "build" ]]; then
+  cd "$ROOT_DIR"
+  info "Building Hina for production..."
+  npm run build
+  [[ -f "$ROOT_DIR/.next/BUILD_ID" ]] || die "Build finished without creating .next/BUILD_ID."
+  ok "Production build is ready. Start it with './hina.sh prod'."
+  exit 0
+fi
+
 command -v python3 >/dev/null 2>&1 || die "python3 is required."
 command -v cloudflared >/dev/null 2>&1 || die "cloudflared is required. Install Cloudflare Tunnel, then retry."
-[[ -f "$ROOT_DIR/package.json" ]] || die "Place hina-live.sh inside your Hina_AI project root."
+mkdir -p "$RUN_DIR" "$TUNNEL_STATE_DIR"
 
 # ============================================================================
 # 1. Guarantee valid >= 32-char AUTH_SECRET in .env (and clear stale shell env)
@@ -98,6 +134,14 @@ if [[ -x "$VENV_DIR/bin/python" ]]; then
   export PATH="$VENV_DIR/bin:$PATH"
 fi
 
+if [[ "$MODE" == "prod" && ! -f "$ROOT_DIR/.next/BUILD_ID" ]]; then
+  info "No production build found; running 'npm run build'..."
+  cd "$ROOT_DIR"
+  npm run build || die "Production build failed. Fix the build errors, then retry './hina.sh prod'."
+  [[ -f "$ROOT_DIR/.next/BUILD_ID" ]] || die "Build finished without creating .next/BUILD_ID."
+  ok "Production build is ready."
+fi
+
 # ============================================================================
 # 2. Pick a guaranteed-free port
 # ============================================================================
@@ -148,10 +192,6 @@ trap cleanup INT TERM EXIT
 # ============================================================================
 # 4. Start Hina FIRST & wait until HTTP responds (prevents 502 Bad Gateway!)
 # ============================================================================
-if [[ "$MODE" == "prod" && ! -f "$ROOT_DIR/.next/BUILD_ID" ]]; then
-  die "No production build found. Run 'npm run build' first or use './hina-live.sh dev'."
-fi
-
 : > "$APP_LOG"
 : > "$TUNNEL_LOG"
 rm -f "$TUNNEL_URL_FILE"

@@ -430,3 +430,40 @@ def interactive_music_radio(
     recs = next_recs
 
   return {"ok": True, "played": played_history, "next_recommendations": [] if player_started else recs}
+
+
+def quick_search(query: str, limit: int = 10) -> dict[str, Any]:
+  """Instant non-blocking search across BOTH YouTube Music songs and YouTube videos."""
+  q = (query or "").strip()
+  if not q:
+    return {"ok": False, "results": [], "error": "Provide a song, artist, or mood."}
+  cap = _clamp_int(limit, 10, 1, 20)
+  half = max(4, (cap + 1) // 2)
+  ytm = _get_ytm()
+  combined: list[dict[str, Any]] = []
+  seen: set[str] = set()
+
+  for flt, tag in (("songs", "Music"), ("videos", "YT Video")):
+    try:
+      raw = ytm.search(q, filter=flt, limit=half + 2)
+    except Exception:
+      continue
+    if not isinstance(raw, list):
+      continue
+    count = 0
+    for e in raw:
+      if not isinstance(e, dict) or count >= half:
+        continue
+      vid = str(e.get("videoId") or "").strip()
+      title = str(e.get("title") or "").strip()
+      if not vid or not title or vid in seen:
+        continue
+      seen.add(vid)
+      artists = e.get("artists") or []
+      artist = ", ".join(str(a.get("name", "")) for a in artists if isinstance(a, dict) and a.get("name")).strip()
+      desc = f"{artist} · {tag}" if artist else tag
+      url = f"https://music.youtube.com/watch?v={vid}" if tag == "Music" else f"https://www.youtube.com/watch?v={vid}"
+      combined.append({"kind": "link", "label": title, "description": desc, "url": url})
+      count += 1
+
+  return {"ok": True, "results": combined[:cap]}

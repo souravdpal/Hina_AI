@@ -63,7 +63,7 @@ When adding a setting, update all relevant layers: interface type, browser defau
 - `lib/files/user-input.ts` writes uploads under `data/input/<userId>/`; `/api/files` validates ownership for upload, read, and delete. Current limits are 10 files, 50 MB each, and 150 MB per batch.
 - `lib/files/user-output.ts` maps skill output below `data/output/<userId>/<skillId>/`; `/api/skill-output` serves a checked relative path to the owner.
 - `skills/manage-files` maintains per-user, per-conversation workspaces in skill output. `/api/workspace` exposes workspace trees and logs to that user and manages its optional Docker workspace container.
-- Speech cache data is under a relative folder inside `data/`, partitioned by user. The video player's byte cache uses the absolute directory configured in Settings and is outside `data/`.
+- Speech cache data is under a relative folder inside `data/`, partitioned by user. The video player's temporary byte cache uses the absolute directory configured in Settings and is outside `data/`; persistent downloads use a separate `downloads/` subfolder that survives cache cleanup and has its own remove controls.
 
 `data/` contains private runtime state and is gitignored. Do not copy real user files, databases, logs, API keys, or environment values into source, examples, or issue reports.
 
@@ -162,7 +162,7 @@ Update `interface/chat.ts`, server event producer, `components/chat/ai.ts` parse
 
 ## 8. Setup, operations, and local state
 
-The supported package scripts are `npm run dev`, `npm run build`, `npm run start`, and `npm run lint`. There is no general `hina.sh run`, `service`, or `docker` subcommand: `hina.sh` accepts only `dev` or `prod` and starts an app plus a Cloudflare Quick Tunnel. It requires Node, npm, Python, and `cloudflared`, chooses a free port, and creates a local auth secret in `.env` when needed.
+The supported package scripts are `npm run dev`, `npm run build`, `npm run start`, and `npm run lint`. `hina.sh` accepts `dev`, `build`, `prod`, and `help`; it also accepts `hina.sh npm run build` as a build shortcut. `dev` and `prod` start an app plus a Cloudflare Quick Tunnel, require Node, npm, Python, and `cloudflared`, choose a free port, and create a local auth secret in `.env` when needed. `build` only requires Node and npm. `prod` creates a production build automatically when `.next/BUILD_ID` is missing.
 
 For direct local development:
 

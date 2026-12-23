@@ -65,11 +65,13 @@ FORWARDED_SOURCE_HEADERS = {
 }
 ACTIVE: dict[str, dict] = {}
 ACTIVE_LOCK = threading.RLock()
+DOWNLOAD_JOBS: dict[str, dict] = {}
+DOWNLOAD_LOCK = threading.RLock()
 POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="hina-video-cache")
 PREPARE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hina-video-prepare")
 PROJECT_DATA = Path(__file__).resolve().parents[2] / "data"
 PLAYER_ROOT_NAME = "hina-player"
-PLAYER_SERVER_VERSION = 11
+PLAYER_SERVER_VERSION = 12
 
 
 def _normalize_quality(raw_quality: object) -> str:
@@ -915,6 +917,135 @@ def _start_session(payload: dict, port: int) -> dict:
     }
 
 
+def _download_folder(raw_path: object) -> Path:
+    if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+        raise ValueError("Set an absolute cache folder in Settings → Local video player.")
+    storage = Path(raw_path).resolve()
+    project_data = PROJECT_DATA.resolve()
+    if storage == project_data or project_data in storage.parents or storage == Path(storage.anchor):
+        raise ValueError("Choose a writable cache folder outside the app's data directory.")
+    folder = storage / "downloads"
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.is_symlink() or folder.resolve().parent != storage or not os.access(folder, os.W_OK):
+        raise ValueError("The video downloads folder is not writable.")
+    return folder
+
+
+def _download_video(job_id: str, folder: Path, url: str, quality: str) -> None:
+    binary = shutil.which("yt-dlp")
+    command = [binary] if binary else [sys.executable, "-m", "yt_dlp"]
+    runtime = shutil.which("deno") or shutil.which("node")
+    has_ffmpeg = bool(shutil.which("ffmpeg"))
+    fmt, sort_order = _format_selector(quality, has_ffmpeg)
+    command += ["--no-playlist", "--newline", "--no-warnings", "--socket-timeout", "15", "--retries", "3"]
+    if runtime:
+        runtime_name = "deno" if Path(runtime).name == "deno" else "node"
+        command += ["--js-runtimes", f"{runtime_name}:{runtime}"]
+    command += ["--remote-components", "ejs:github", "--remote-components", "ejs:npm", "--format", fmt, "--format-sort", sort_order]
+    if has_ffmpeg:
+        command += ["--merge-output-format", "mp4"]
+    command += ["--paths", str(folder), "--output", "%(title).180B [%(id)s].%(ext)s", url]
+    use_cookies = False
+    try:
+        for attempt in range(2):
+            active_command = list(command)
+            if attempt:
+                cookie_browser = _find_browser_profile()
+                if cookie_browser:
+                    active_command[-1:-1] = ["--cookies-from-browser", cookie_browser]
+                    use_cookies = True
+            result = subprocess.run(active_command, capture_output=True, text=True, timeout=6 * 60 * 60, check=False)
+            if result.returncode == 0:
+                with DOWNLOAD_LOCK:
+                    DOWNLOAD_JOBS[job_id].update({"state": "complete", "error": ""})
+                return
+            if attempt == 0 and _needs_cookie_fallback(result.stderr or result.stdout):
+                continue
+            message = (result.stderr or result.stdout).strip()[-900:]
+            message = re.sub(r"https?://\S+", "<url>", message)
+            if use_cookies:
+                message = f"Browser-cookie retry did not resolve the download. {message}"
+            raise RuntimeError(message or "yt-dlp could not download this video.")
+    except Exception as error:
+        with DOWNLOAD_LOCK:
+            DOWNLOAD_JOBS[job_id].update({"state": "error", "error": str(error)[:900]})
+
+
+def _start_download(payload: dict) -> dict:
+    url = payload.get("url", "")
+    parts = urlsplit(url) if isinstance(url, str) else None
+    if not isinstance(url, str) or len(url) > 2048 or not parts or parts.scheme != "https" or (parts.hostname or "").lower().removeprefix("www.") not in {"youtube.com", "youtu.be", "m.youtube.com", "music.youtube.com"} or parts.username or parts.password:
+        raise ValueError("Only valid YouTube video URLs can be downloaded.")
+    quality = _normalize_quality(payload.get("quality", "best"))
+    folder = _download_folder(payload.get("storage_path", ""))
+    job_id = uuid.uuid4().hex
+    job = {"id": job_id, "title": "Preparing download…", "state": "downloading", "error": "", "_folder": str(folder)}
+    with DOWNLOAD_LOCK:
+        DOWNLOAD_JOBS[job_id] = job
+    PREPARE_POOL.submit(_download_video, job_id, folder, url, quality)
+    return {"ok": True, "job": job}
+
+
+def _list_downloads(payload: dict) -> dict:
+    folder = _download_folder(payload.get("storage_path", ""))
+    files = []
+    for item in folder.iterdir():
+        try:
+            if item.is_file() and not item.is_symlink() and item.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}:
+                stat = item.stat()
+                files.append({"filename": item.name, "size": stat.st_size, "modified": stat.st_mtime})
+        except OSError:
+            continue
+    files.sort(key=lambda item: item["modified"], reverse=True)
+    with DOWNLOAD_LOCK:
+        jobs = [{key: value for key, value in job.items() if key != "_folder"} for job in DOWNLOAD_JOBS.values() if job.get("_folder") == str(folder)]
+        jobs = jobs[-10:]
+    return {"ok": True, "downloads": files[:200], "jobs": jobs[-10:]}
+
+
+def _clean_download_title(filename: str) -> str:
+    stem = Path(filename).stem
+    stem = re.sub(r"\s*\[[A-Za-z0-9_-]{6,}\]\s*$", "", stem)
+    return stem.strip() or filename
+
+
+def _search_downloads(payload: dict) -> dict:
+    folder = _download_folder(payload.get("storage_path", ""))
+    query = payload.get("query", "")
+    tokens = [tok for tok in re.findall(r"[\w]+", str(query).lower()) if tok] if isinstance(query, str) else []
+    items = []
+    for item in folder.iterdir():
+        try:
+            if item.is_file() and not item.is_symlink() and item.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov", ".mp3", ".m4a", ".wav", ".flac", ".ogg"}:
+                title = _clean_download_title(item.name)
+                haystack = f"{title} {item.name}".lower()
+                if tokens and not all(tok in haystack for tok in tokens):
+                    continue
+                stat = item.stat()
+                items.append({
+                    "filename": item.name,
+                    "title": title,
+                    "size": stat.st_size,
+                    "modified": stat.st_mtime,
+                })
+        except OSError:
+            continue
+    items.sort(key=lambda entry: entry["modified"], reverse=True)
+    return {"ok": True, "matches": items[:50], "total": len(items)}
+
+
+def _delete_download(payload: dict) -> dict:
+    folder = _download_folder(payload.get("storage_path", ""))
+    filename = payload.get("filename", "")
+    if not isinstance(filename, str) or not filename or Path(filename).name != filename or "/" in filename or "\\" in filename or Path(filename).suffix.lower() not in {".mp4", ".mkv", ".webm", ".mov"}:
+        raise ValueError("Choose a valid downloaded video filename.")
+    target = folder / filename
+    if target.is_symlink() or not target.is_file():
+        raise ValueError("That video download was not found.")
+    target.unlink()
+    return {"ok": True, "removed": filename}
+
+
 def _switch_session_quality(session_id: str, raw_quality: object, port: int) -> tuple[int, dict]:
     quality = _normalize_quality(raw_quality)
     with ACTIVE_LOCK:
@@ -1129,6 +1260,14 @@ class PlayerHandler(BaseHTTPRequestHandler):
                 raise ValueError("Player request must be a JSON object.")
             if self.path == "/play":
                 return _json(self, 200, _start_session(payload, self.server.server_port))
+            if self.path == "/downloads/start":
+                return _json(self, 202, _start_download(payload))
+            if self.path == "/downloads/list":
+                return _json(self, 200, _list_downloads(payload))
+            if self.path == "/downloads/search":
+                return _json(self, 200, _search_downloads(payload))
+            if self.path == "/downloads/delete":
+                return _json(self, 200, _delete_download(payload))
             match = re.fullmatch(r"/quality/([a-f0-9]{32})", self.path)
             if match:
                 status_code, body = _switch_session_quality(match.group(1), payload.get("quality", "best"), self.server.server_port)

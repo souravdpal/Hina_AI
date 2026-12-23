@@ -34,6 +34,7 @@ import { SettingsModal } from "./SettingsModal";
 import { PcExplorerModal } from "./PcExplorerModal";
 import { SearchPanel } from "./SearchPanel";
 import { WorkspacePanel } from "./WorkspacePanel";
+import { DownloadsLibraryModal } from "./DownloadsLibraryModal";
 import { speakText } from "./speech";
 import { ChessRoom } from "@/components/chess/ChessRoom";
 import Link from "next/link";
@@ -212,6 +213,7 @@ export function ChatWorkspace() {
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_CHAT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [workspaceCount, setWorkspaceCount] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -262,6 +264,7 @@ export function ChatWorkspace() {
   const hasPendingInteractivePrompt = Boolean(
     isWaitingForResponse &&
     latestMessage?.role === "assistant" &&
+    latestMessage.content !== "Stopped by you." &&
     latestMessage.skillArtifacts?.some((artifact) => artifact.kind === "jsx" || artifact.kind === "permission_request"),
   );
   // Sync Tailwind .dark class onto <html>
@@ -927,6 +930,19 @@ export function ChatWorkspace() {
     startChessGameInSession(session);
   };
 
+  useEffect(() => {
+    const onPcCommandDone = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ command?: string; denied?: boolean; exitCode?: number; stdout?: string; stderr?: string; error?: string }>).detail;
+      if (!detail?.command) return;
+      const summary = detail.denied
+        ? `The user DENIED the host PC command: \`${detail.command}\`. Acknowledge briefly and suggest a safer alternative if relevant.`
+        : `The user ALLOWED and executed the host PC command: \`${detail.command}\` (exit ${detail.exitCode ?? 0}).\nSTDOUT:\n${(detail.stdout || "(empty)").slice(0, 4000)}\nSTDERR:\n${(detail.stderr || detail.error || "(empty)").slice(0, 1000)}\nNow continue the task and answer concisely based on this real output.`;
+      void submitQuery(summary, activeSession.mode, { session: activeSession, silentPrompt: true });
+    };
+    window.addEventListener("hina:pc-command-done", onPcCommandDone);
+    return () => window.removeEventListener("hina:pc-command-done", onPcCommandDone);
+  }, [activeSession]);
+
   const askHinaAboutChessMoment = (sessionId: string, board: SkillGuiArtifact, moments: string[]) => {
     if (!moments.length) return;
     const session = sessions.find((item) => item.id === sessionId) ?? activeSession;
@@ -1194,6 +1210,16 @@ export function ChatWorkspace() {
             <div className="relative flex items-center gap-1.5">
               <button
                 type="button"
+                onClick={() => setDownloadsOpen(true)}
+                aria-label="Open downloads library"
+                title="Downloads Library"
+                className="hina-chip inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium"
+              >
+                <Download className="h-4 w-4 opacity-80" />
+                <span className="hidden md:inline">Downloads</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setWorkspaceOpen((open) => !open)}
                 aria-expanded={workspaceOpen}
                 aria-label="Toggle workspace"
@@ -1362,6 +1388,7 @@ export function ChatWorkspace() {
                     settings={settings}
                     userPrompt={userPrompt}
                     isStreaming={isStreaming}
+                    interactiveActive={isLastAssistant && isWaitingForResponse && msg.content !== "Stopped by you."}
                     externalOpenRequest={visionOpenRequest}
                     onVisionFollowup={(prompt) => submitQuery(prompt)}
                     chessBusy={isWaitingForResponse || isChessEngineBusy || Boolean(streamingMessageId)}
@@ -1400,6 +1427,7 @@ export function ChatWorkspace() {
       </div>
 
       <WorkspacePanel open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} conversationId={activeSession.id} networkPolicy={settings.sandboxNetworkPolicy} onCount={setWorkspaceCount} />
+      <DownloadsLibraryModal open={downloadsOpen} onClose={() => setDownloadsOpen(false)} onReopen={() => setDownloadsOpen(true)} />
 
       {settingsOpen && (
         <SettingsModal

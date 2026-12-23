@@ -6,7 +6,7 @@ import type { SkillGuiArtifact } from "@/interface";
 
 type ExecResult = { exitCode?: number; stdout?: string; stderr?: string; error?: string };
 
-export function PermissionCard({ artifact }: { artifact: SkillGuiArtifact }) {
+export function PermissionCard({ artifact, active = true }: { artifact: SkillGuiArtifact; active?: boolean }) {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ExecResult | null>(null);
@@ -45,6 +45,9 @@ export function PermissionCard({ artifact }: { artifact: SkillGuiArtifact }) {
     if (isPcCmd) {
       if (decision === "deny") {
         setStatus("Denied");
+        window.dispatchEvent(new CustomEvent("hina:pc-command-done", {
+          detail: { command: artifact.commandOrPath, denied: true },
+        }));
         return;
       }
       setBusy(true);
@@ -61,6 +64,16 @@ export function PermissionCard({ artifact }: { artifact: SkillGuiArtifact }) {
         } else {
           setStatus(body.error || "Execution failed");
         }
+        window.dispatchEvent(new CustomEvent("hina:pc-command-done", {
+          detail: {
+            command: artifact.commandOrPath,
+            denied: false,
+            exitCode: body.exitCode ?? (response.ok ? 0 : 1),
+            stdout: body.stdout || "",
+            stderr: body.stderr || "",
+            error: body.error || "",
+          },
+        }));
       } catch {
         setStatus("Could not reach /api/pc/exec");
       } finally {
@@ -88,8 +101,14 @@ export function PermissionCard({ artifact }: { artifact: SkillGuiArtifact }) {
 
   const Icon = risk === "high" ? ShieldX : risk === "medium" ? ShieldAlert : ShieldCheck;
 
+  const isClosed = !active && !status && !busy;
   return (
-    <section className={`col-span-full rounded-2xl border p-4 backdrop-blur-md transition-colors ${theme.card}`}>
+    <section
+      aria-disabled={isClosed}
+      className={`col-span-full rounded-2xl border p-4 backdrop-blur-md transition-all duration-300 ${theme.card} ${
+        isClosed ? "pointer-events-none select-none opacity-45" : ""
+      }`}
+    >
       <div className="flex gap-3">
         <Icon className={`mt-0.5 h-5 w-5 shrink-0 ${theme.icon}`} />
         <div className="min-w-0 flex-1">
@@ -97,6 +116,7 @@ export function PermissionCard({ artifact }: { artifact: SkillGuiArtifact }) {
             <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               {isPcCmd ? artifact.action?.replace(/^PC command:\s*/, "Host command: ") : `Permission needed: ${artifact.action || "Protected action"}`}
             </span>
+            <span className={`rounded-full border px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider ${isPcCmd ? "border-white/30 bg-white/10 text-zinc-200" : "border-sky-400/35 bg-sky-500/15 text-sky-200"}`}>{isPcCmd ? "HOST PC" : "DOCKER WORKSPACE"}</span>
             <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase ${theme.badge}`}>
               <span className={`h-1.5 w-1.5 rounded-full ${theme.dot}`} />
               {theme.label}

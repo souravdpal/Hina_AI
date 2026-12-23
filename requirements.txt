@@ -2,3 +2,5 @@ python-chess>=1.999
 ddgs
 yt-dlp
 ytmusicapi
+rapidocr
+onnxruntime

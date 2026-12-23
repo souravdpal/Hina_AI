@@ -220,8 +220,9 @@ export function rankVisionResults(
       (b.width ?? 0) * (b.height ?? 0) - (a.width ?? 0) * (a.height ?? 0),
   );
 
-  const strict = ranked.filter((item) => (item.scoreBreakdown?.semantic ?? 0) >= 0.45);
-  const finalResults = strict.length >= 2 ? strict : ranked;
+  // Never pad with low-relevance (< 0.45) results; returning fewer accurate images
+  // is always better than showing unrelated images.
+  const finalResults = ranked.filter((item) => (item.scoreBreakdown?.semantic ?? 0) >= 0.45);
 
   return { results: finalResults, rejected, weights };
 }

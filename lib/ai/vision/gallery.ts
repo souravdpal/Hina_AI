@@ -146,7 +146,7 @@ export async function searchVisionGallery(input: {
   }
 
   if (!multiResult) {
-    const limitPerProvider = Math.min(40, Math.max(12, spec.resultCount + 8));
+    const limitPerProvider = Math.min(24, Math.max(8, spec.resultCount + 6));
     multiResult = await searchAcrossProviders({
       queries: spec.queries,
       spec,
@@ -199,7 +199,7 @@ export async function searchVisionGallery(input: {
   const validateBytes = input.options?.validateBytes ?? process.env.HINA_VISION_VALIDATE_BYTES !== "0";
   const validation = await validateCandidateBatch(shortlist.results, spec, {
     validateBytes,
-    maxProbe: Math.min(16, Math.max(4, spec.resultCount)),
+    maxProbe: Math.min(8, Math.max(4, spec.resultCount * 2)),
     concurrency: 6,
     fetchFn: input.fetchFn,
     onBytes: async (item, bytes) => {

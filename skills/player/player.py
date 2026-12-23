@@ -14,6 +14,7 @@ from pathlib import Path
 
 from gui import player as show_player
 from gui import progress
+from gui import video as show_video
 
 
 SKILL_DIR = Path(__file__).resolve().parent
@@ -22,7 +23,7 @@ CONFIG_DIR = Path.home() / ".config" / "hina"
 CONFIG_FILE = CONFIG_DIR / "player.json"
 LOCK_FILE = CONFIG_DIR / "player.lock"
 PROJECT_DATA_DIR = SKILL_DIR.parents[1] / "data"
-PLAYER_SERVER_VERSION = 11
+PLAYER_SERVER_VERSION = 12
 QUALITY_ALIASES = {
     "": "best",
     "auto": "best",
@@ -225,6 +226,104 @@ def play_video(url: str, quality: str = "", start_time: float = 0.0) -> dict:
             return {"ok": False, "error": str(error)}
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def start_download(url: str, quality: str = "") -> dict:
+    """Start a persistent YouTube video download in the configured cache folder's downloads subfolder."""
+    clean_url = url.strip() if isinstance(url, str) else ""
+    if len(clean_url) > 2048 or not re.fullmatch(r"https://(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)/[^\s]+", clean_url, re.IGNORECASE):
+        return {"ok": False, "error": "Give a valid YouTube video URL."}
+    try:
+        selected_quality = _normalize_quality(quality)
+        selected = _validate_storage_path(os.environ.get("HINA_PLAYER_STORAGE_PATH", ""))
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(LOCK_FILE, "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                config = _ensure_server(_read_config())
+                return _post(config["port"], config["secret"], "/downloads/start", {
+                    "url": clean_url,
+                    "quality": selected_quality,
+                    "storage_path": str(selected),
+                }, timeout=8)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
+
+
+def list_downloads() -> dict:
+    """List persistent video downloads saved beside the local player cache."""
+    try:
+        selected = _validate_storage_path(os.environ.get("HINA_PLAYER_STORAGE_PATH", ""))
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(LOCK_FILE, "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                config = _ensure_server(_read_config())
+                return _post(config["port"], config["secret"], "/downloads/list", {"storage_path": str(selected)}, timeout=8)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
+
+
+def remove_download(filename: str) -> dict:
+    """Remove one persistent video from the separate downloads folder, leaving playback cache untouched."""
+    try:
+        if not isinstance(filename, str) or len(filename) > 255:
+            raise ValueError("Choose a valid downloaded video filename.")
+        selected = _validate_storage_path(os.environ.get("HINA_PLAYER_STORAGE_PATH", ""))
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(LOCK_FILE, "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                config = _ensure_server(_read_config())
+                return _post(config["port"], config["secret"], "/downloads/delete", {
+                    "storage_path": str(selected),
+                    "filename": filename,
+                }, timeout=8)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
+
+
+def search_downloads(query: str = "") -> dict:
+    """Search persistent downloaded songs and videos by title or keyword."""
+    try:
+        selected = _validate_storage_path(os.environ.get("HINA_PLAYER_STORAGE_PATH", ""))
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(LOCK_FILE, "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                config = _ensure_server(_read_config())
+                return _post(config["port"], config["secret"], "/downloads/search", {
+                    "storage_path": str(selected),
+                    "query": query.strip()[:200] if isinstance(query, str) else "",
+                }, timeout=8)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
+
+
+def play_download(filename: str) -> dict:
+    """Play an already-downloaded song or video offline right inside Hina's chat."""
+    from urllib.parse import quote
+    try:
+        if not isinstance(filename, str) or not filename or len(filename) > 255 or "/" in filename or "\\" in filename or ".." in filename:
+            raise ValueError("Choose a valid downloaded filename returned by search_downloads or list_downloads.")
+        selected = _validate_storage_path(os.environ.get("HINA_PLAYER_STORAGE_PATH", ""))
+        target = selected / "downloads" / filename
+        if not target.is_file() or target.is_symlink():
+            return {"ok": False, "error": "That file was not found in your Downloads folder."}
+        title = re.sub(r"\s*\[[A-Za-z0-9_-]{6,}\]\s*$", "", target.stem).strip() or filename
+        stream_url = f"/api/player/downloads/stream?filename={quote(filename)}"
+        show_video(stream_url, title=title, description="Playing from saved Downloads (offline)")
+        return {"ok": True, "state": "ready", "title": title, "filename": filename, "stream_url": stream_url}
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
 
 
 def set_quality(quality: str, session_id: str = "") -> dict:

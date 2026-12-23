@@ -14,7 +14,9 @@ export function TerminalCard({ artifact, conversationId = "" }: { artifact: Skil
   return <section className="col-span-full overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 dark:border-white/[0.08] dark:bg-[#171719]">
     <div className="flex items-center gap-2 border-b border-zinc-200 bg-zinc-100/80 px-3 py-1.5 dark:border-white/[0.06] dark:bg-black/20">
       <Terminal className="h-3.5 w-3.5 text-zinc-500" />
-      <span className="flex-1 text-[10px] font-medium uppercase tracking-wider text-zinc-500">Terminal</span>
+      <span className="text-[10px] font-medium uppercase tracking-wider text-zinc-500">Terminal</span>
+      <span className={`rounded-full border px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wider ${artifact.label === "HOST PC" ? "border-white/35 bg-white/15 text-zinc-800 dark:text-white" : "border-sky-400/35 bg-sky-500/15 text-sky-700 dark:text-sky-200"}`}>{artifact.label === "HOST PC" ? "HOST PC" : "DOCKER WORKSPACE"}</span>
+      <span className="flex-1" />
       <span className={`text-[10px] font-semibold ${success ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}>{artifact.exitCode === undefined ? "RUNNING" : `exit ${artifact.exitCode}`}</span>
       <span className="text-[10px] tabular-nums text-zinc-500">{artifact.durationMs ?? 0} ms</span>
     </div>

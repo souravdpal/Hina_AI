@@ -33,6 +33,12 @@ const STYLE_TERMS = [
   "casual",
   "everyday",
   "normal clothes",
+  "normal look",
+  "natural look",
+  "natural beauty",
+  "everyday look",
+  "casual look",
+  "off duty",
   "daily wear",
   "outfit",
   "outfits",
@@ -46,7 +52,7 @@ const STYLE_TERMS = [
   "press",
 ];
 
-const VISUAL_ATTR_RE = /\b(?:smiling|laughing|blonde|brunette|dark hair|redhead|outdoors|indoors|natural light|golden hour|evening|sunglasses|suit|gown|dress|casual|formal|dramatic lighting|soft light|monochrome|black and white|close[- ]up|full[- ]body|normal clothes|everyday wear|daily wear|streetwear|outfits?|clothes|clothing)\b/gi;
+const VISUAL_ATTR_RE = /\b(?:smiling|laughing|blonde|brunette|dark hair|redhead|outdoors|indoors|natural light|golden hour|evening|sunglasses|suit|gown|dress|casual|formal|dramatic lighting|soft light|monochrome|black and white|close[- ]up|full[- ]body|normal clothes|normal look|natural look|everyday look|casual look|everyday wear|daily wear|streetwear|outfits?|clothes|clothing)\b/gi;
 
 const ORDINAL_WORDS_RE = /\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth)\b/i;
 const NUMERIC_ORDINAL_TOKEN_RE = /^\d+(?:st|nd|rd|th)$/i;
@@ -190,7 +196,7 @@ export function extractSubject(text: string) {
     .replace(/\b\d{1,3}(?:st|nd|rd|th)\b/gi, " ")
     .replace(/\b\d{1,3}\b(?!\s*[x×]\s*\d)/gi, " ")
     .replace(/\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|last|final|one|ones|image|result|photo|picture|pic|pics|photos|pictures|images|set|gallery|collection|batch)\b/gi, " ")
-    .replace(/\b(?:professional|studio|candid|portrait|portraits|photoshoot|photo shoot|editorial|fashion|headshot|red carpet|event|premiere|lifestyle|close ?up|full body|smiling|black and white|monochrome|vintage|cinematic|official|natural|4k|hd|uhd|high resolution|high quality|vertical|horizontal|landscape|square|tall|wide|vibe|style|similar|same|casual|everyday|normal|clothes|clothing|outfit|outfits|streetwear|daily wear|old hollywood|gothic|bohemian|country|formal|wearing|wear|dress|dressed|look|looks)\b/gi, " ")
+    .replace(/\b(?:professional|studio|candid|portrait|portraits|photoshoot|photo shoot|editorial|fashion|headshot|red carpet|event|premiere|lifestyle|close ?up|full body|smiling|black and white|monochrome|vintage|cinematic|official|natural|4k|hd|uhd|high resolution|high quality|vertical|horizontal|landscape|square|tall|wide|vibe|vibes|style|similar|same|casual|everyday|normal|real|simple|clothes|clothing|outfit|outfits|streetwear|daily wear|old hollywood|gothic|bohemian|country|formal|wearing|wear|dress|dressed|look|looks|beauty|beautiful|cute|pretty|gorgeous|handsome|stunning|lovely|adorable|hot|cool|nice|good|great|amazing|awesome|favorite|favourite|charm|charisma|appearance|aesthetic|mood)\b/gi, " ")
     .replace(/\b(?:i|love|also|really|think|her|hers|she|him|his|he|them|their|theirs|they|it|its|this|that|these|those|just|only|me|you|my|your|the)\b/gi, " ")
     .replace(/[.,!?;:()[\]{}#"]/g, " ")
     .replace(/\s+/g, " ")

@@ -13,7 +13,7 @@ import { alphacodersImageProvider } from "./alphacoders";
 import { scrapeImagesFromWebPages } from "./web-scrape";
 import { normalizeImageUrl } from "../deduplication";
 
-const PER_PROVIDER_TIMEOUT_MS = 10500;
+const PER_PROVIDER_TIMEOUT_MS = 4500;
 
 export function availableImageProviders(
   settings: { searchProvider?: string; searchApiUrl?: string; searchApiKey?: string } = {},
@@ -109,14 +109,25 @@ export async function searchAcrossProviders(options: {
   const statuses: VisionProviderStatus[] = [];
   let noCache = false;
 
+  const wantsWallpaperOrArt = /\b(?:wall?a?p+a?p+e?r|4k|uhd|artwork|anime|gaming)\b/i.test(
+    `${options.spec.rawRequest ?? ""} ${options.spec.category} ${options.spec.style.join(" ")}`,
+  );
+  const isFallbackProvider = (id: string) => id === "openverse" || (id === "alphacoders" && !wantsWallpaperOrArt);
+  const primaryProviders = providers.filter((p) => !isFallbackProvider(p.id));
+  const fallbackProviders = providers.filter((p) => p.id === "openverse");
+
   const runProvider = async (provider: ImageSearchProvider) => {
     const started = Date.now();
-    // Primary provider gets up to 2 queries; alternate providers get 1-2 focused queries in parallel
+    const usePinterest =
+      options.spec.category === "lifestyle" ||
+      options.spec.category === "editorial" ||
+      options.spec.category === "photoshoot" ||
+      options.spec.style.length > 0;
     const pinterestQuery = `site:pinterest.com ${compact || rawQueries[0]}`.slice(0, 180);
     const targetQueries =
       provider.id === "wikimedia" && compact
         ? [compact]
-        : provider.id === "bing-direct"
+        : provider.id === "bing-direct" && usePinterest
           ? [...new Set([...queries.slice(0, 2), pinterestQuery])]
           : queries.slice(0, 2);
 
@@ -170,11 +181,16 @@ export async function searchAcrossProviders(options: {
     });
   };
 
-  // Fan out across ALL configured providers concurrently
-  await Promise.allSettled(providers.map(runProvider));
+  // Fan out across primary fast/accurate providers concurrently
+  await Promise.allSettled((primaryProviders.length ? primaryProviders : providers).map(runProvider));
 
-  // Stage 2: If Stage 1 parallel fan-out came back thin (< 4), scrape top web pages for og:image / content images
-  if (mergedByUrl.size < 4) {
+  // Only try fallback providers (Openverse / web-scrape) if primary providers came back thin (< 2)
+  if (mergedByUrl.size < 2 && fallbackProviders.length) {
+    await Promise.allSettled(fallbackProviders.map(runProvider));
+  }
+
+  // Stage 2: If still empty (< 2), scrape top web pages for og:image / content images
+  if (mergedByUrl.size < 2) {
     const started = Date.now();
     try {
       const scraped = await scrapeImagesFromWebPages(compact || rawQueries[0], options.limitPerProvider);

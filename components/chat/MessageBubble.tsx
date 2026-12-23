@@ -18,6 +18,7 @@ interface MessageBubbleProps {
   message: Message;
   conversationId?: string;
   isStreaming?: boolean;
+  interactiveActive?: boolean;
   onRegenerate?: () => void;
   onContinue?: () => void;
   onEdit?: (messageId: string, nextContent: string) => void;
@@ -65,6 +66,7 @@ export function MessageBubble({
   message,
   conversationId,
   isStreaming = false,
+  interactiveActive = false,
   onRegenerate,
   onContinue,
   onEdit,
@@ -204,7 +206,46 @@ export function MessageBubble({
                 </button>
               </div>
             </div>
-          ) : (
+          ) : (() => {
+            const raw = message.content.trim();
+            const isRpCmd = message.mode === "rp" && attachments.length === 0;
+            const isTimeSkip = isRpCmd && /^#\s*(?:time\s*skip|skip|later|\+\s*\d)/i.test(raw);
+            const isDirector = isRpCmd && !isTimeSkip && /^#\s+/.test(raw);
+            const isScenario = isRpCmd && !isTimeSkip && !isDirector && /^\*\*[\s\S]*\*\*$/.test(raw);
+            if (isTimeSkip) {
+              const clean = raw.replace(/^#\s*(?:time\s*skip\s*:?\s*)?/i, "").trim();
+              return (
+                <div className="flex flex-col items-end gap-1.5 rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-500/[0.10] via-orange-500/[0.08] to-amber-500/[0.12] px-4 py-2.5 backdrop-blur-md shadow-[0_0_20px_rgba(251,191,36,0.08)]">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-300/40 bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                    ⏱ Time Skip
+                  </span>
+                  <p className="whitespace-pre-wrap break-words text-sm font-medium text-amber-50">{clean}</p>
+                </div>
+              );
+            }
+            if (isDirector) {
+              const clean = raw.replace(/^#\s+/, "").trim();
+              return (
+                <div className="flex flex-col items-end gap-1.5 rounded-2xl border border-indigo-400/35 bg-indigo-500/[0.10] px-4 py-2.5 backdrop-blur-md shadow-[0_0_20px_rgba(129,140,248,0.10)]">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-indigo-300/40 bg-indigo-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-200">
+                    ✦ Director Note
+                  </span>
+                  <p className="whitespace-pre-wrap break-words text-sm text-indigo-50">{clean}</p>
+                </div>
+              );
+            }
+            if (isScenario) {
+              const clean = raw.replace(/^\*\*\s*/, "").replace(/\s*\*\*$/, "").trim();
+              return (
+                <div className="flex flex-col items-end gap-1.5 rounded-2xl border border-fuchsia-400/30 bg-fuchsia-500/[0.09] px-4 py-2.5 backdrop-blur-md">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-300/35 bg-fuchsia-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-fuchsia-200">
+                    Scene
+                  </span>
+                  <p className="whitespace-pre-wrap break-words text-sm italic text-fuchsia-50/95">{clean}</p>
+                </div>
+              );
+            }
+            return (
             <div className="rounded-3xl rounded-tr-md bg-zinc-100 px-5 py-3 text-[15px] leading-relaxed text-zinc-900 dark:bg-[#282a2c] dark:text-[#e3e3e3]">
               {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
               {attachments.length > 0 && <div className={`grid gap-2 ${message.content ? "mt-3" : ""}`}>
@@ -219,7 +260,8 @@ export function MessageBubble({
               </div>}
               <LinkArtifacts content={message.content} youtubeOnly />
             </div>
-          )}
+            );
+          })()}
           <div className="mt-1 flex items-center gap-2 px-1">
             {onEdit && !isEditing && (
               <button
@@ -354,6 +396,7 @@ export function MessageBubble({
                 onSendPrompt={onVisionFollowup}
                 artifacts={message.skillArtifacts}
                 busy={chessBusy || isStreaming}
+                interactiveActive={true}
                 conversationId={conversationId}
                 onChessMove={onChessMove}
                 onChessSettingsChange={onChessSettingsChange}
@@ -404,7 +447,6 @@ export function MessageBubble({
                 presentation={inferGalleryPresentation(parsedGallery.presentation, search.results, {
                   query: search.query,
                   userPrompt,
-                  hasProse: parsedGallery.cleanContent.trim().length > 20,
                 })}
                 conversationId={conversationId}
                 initialVisibleCount={8}

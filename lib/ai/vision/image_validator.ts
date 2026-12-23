@@ -226,7 +226,7 @@ export async function fetchAndValidateImage(
 ): Promise<ValidatedImagePayload> {
   const fetchFn = options.fetchFn ?? fetch;
   const lookupFn = options.lookupFn ?? lookup;
-  const timeoutMs = options.timeoutMs ?? 5_000;
+  const timeoutMs = options.timeoutMs ?? 3_000;
   const maxBytes = options.maxBytes ?? MAX_IMAGE_BYTES;
   const minBytes = options.minBytes ?? MIN_IMAGE_BYTES;
 

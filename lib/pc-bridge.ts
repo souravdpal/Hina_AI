@@ -119,12 +119,39 @@ export function searchFiles(query: string, roots: string[], limit = 60): PcEntry
   return hits.slice(0, limit);
 }
 
-const ALLOWED_BINS = new Set(["ls", "find", "grep", "cat", "head", "tail", "wc", "du", "df", "uname", "free", "ps", "pwd", "whoami", "date", "file", "stat", "printenv", "git"]);
+const ALLOWED_BINS = new Set(["ls", "find", "grep", "cat", "head", "tail", "wc", "du", "df", "uname", "free", "ps", "top", "pwd", "whoami", "date", "file", "stat", "printenv", "uptime", "sort", "uniq", "cut", "tr", "lscpu", "lsblk", "nproc", "hostname", "id", "git"]);
 const ALLOWED_GIT = new Set(["status", "log", "diff", "branch", "show", "rev-parse"]);
+
+
+function isSafeReadOnlyPipeline(rawCmd: string): boolean {
+  const cmd = rawCmd.trim();
+  if (!cmd) return false;
+  if (/[;<>`$\n\r]/.test(cmd)) return false;
+  // Split only on && or single | (reject || or background &)
+  if (/\|\||(^|[^&])&([^&]|$)/.test(cmd)) return false;
+  const segments = cmd.split(/&&|\|/).map((seg) => seg.trim()).filter(Boolean);
+  if (!segments.length) return false;
+  for (const seg of segments) {
+    const parts = seg.match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^['"]|['"]$/g, "")) ?? [];
+    const bin = parts[0] || "";
+    const args = parts.slice(1);
+    if (!ALLOWED_BINS.has(bin)) return false;
+    if (bin === "git" && (!args[0] || !ALLOWED_GIT.has(args[0]))) return false;
+    if (bin === "find" && args.some((a) => ["-exec", "-execdir", "-delete", "-ok", "-okdir"].includes(a))) return false;
+    if (bin === "top" && !args.some((a) => a.startsWith("-b"))) return false;
+  }
+  return true;
+}
 
 export async function runReadOnlyCmd(rawCmd: string, cwd: string | undefined, roots: string[]) {
   const cmd = rawCmd.trim();
   if (!cmd) throw new Error("Empty command.");
+  if (isSafeReadOnlyPipeline(cmd) && /&&|\|/.test(cmd)) {
+    const safeCwd = cwd ? resolveSafePath(cwd, roots) : roots[0];
+    if (!safeCwd) throw new Error("Choose an allowed folder first.");
+    const { stdout, stderr } = await execFileAsync("/bin/bash", ["-lc", cmd], { cwd: safeCwd, timeout: 8000, maxBuffer: 256 * 1024 });
+    return { cwd: safeCwd, stdout: stdout.slice(0, 60000), stderr: stderr.slice(0, 8000) };
+  }
   if (/[;&|`$<>\n\r]/.test(cmd)) throw new Error("Shell chaining, pipes, and redirects are disabled (read-only mode).");
   const parts = cmd.match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^['"]|['"]$/g, "")) ?? [];
   const bin = parts[0];
@@ -163,21 +190,14 @@ export function classifyCommandRisk(rawCmd: string): { risk: CommandRisk; label:
     };
   }
 
-  // Safe read-only (WHITE): single allowlisted read command without chaining/redirects
-  if (!/[;&|`$<>\n\r]/.test(cmd)) {
-    const parts = cmd.match(/"[^"]*"|'[^']*'|\S+/g)?.map((t) => t.replace(/^['"]|['"]$/g, "")) ?? [];
-    const bin = parts[0] || "";
-    const args = parts.slice(1);
-    const isSafeGit = bin !== "git" || (args[0] && ALLOWED_GIT.has(args[0]));
-    const isSafeFind = bin !== "find" || !args.some((a) => ["-exec", "-execdir", "-delete", "-ok", "-okdir"].includes(a));
-    if (ALLOWED_BINS.has(bin) && isSafeGit && isSafeFind) {
-      return {
-        risk: "low",
-        label: "Read / Safe",
-        color: "white",
-        reason: "Read-only inspection command.",
-      };
-    }
+  // Safe read-only (WHITE): single allowlisted command OR pure read-only && / | pipeline
+  if (isSafeReadOnlyPipeline(cmd)) {
+    return {
+      risk: "low",
+      label: "Read / Safe",
+      color: "white",
+      reason: "Read-only inspection command or pipeline.",
+    };
   }
 
   // Caution / Modify (YELLOW): wallpaper, cp, mv, mkdir, config edits, scripts, pipes

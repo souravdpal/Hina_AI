@@ -1,9 +1,11 @@
 "use client";
 
 import Hls from "hls.js";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ExternalLink, History, Loader2, Maximize, Minimize, Pause, Play, Repeat, RotateCcw, Volume2, VolumeX, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Check, Download, ExternalLink, FolderDown, Headphones, History, Loader2, Maximize, Minimize, Pause, Play, Repeat, RotateCcw, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
 import type { SkillGuiArtifact } from "@/interface/chat";
+import { DownloadsLibraryModal, extractYouTubeVideoId } from "./DownloadsLibraryModal";
+import { MiniDiscPlayer } from "./MiniDiscPlayer";
 
 const CLOSED_PLAYER_KEY = "hina:closed-player-sessions";
 const CLOSED_PLAYER_EVENT = "hina:closed-player-change";
@@ -30,6 +32,25 @@ interface SavedProgress {
   duration: number;
   title?: string;
   quality?: string;
+}
+
+interface PlayerDownload {
+  filename: string;
+  size: number;
+  modified: number;
+}
+
+interface PlayerDownloadJob {
+  id: string;
+  title: string;
+  state: "downloading" | "complete" | "error";
+  error?: string;
+}
+
+function formatFileSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatClock(seconds: number) {
@@ -166,6 +187,25 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
   const [activeAutoHeight, setActiveAutoHeight] = useState<number | null>(null);
   const [osdMessage, setOsdMessage] = useState("");
   const [error, setError] = useState("");
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [downloads, setDownloads] = useState<PlayerDownload[]>([]);
+  const [downloadJobs, setDownloadJobs] = useState<PlayerDownloadJob[]>([]);
+  const [downloadJobId, setDownloadJobId] = useState("");
+  const [downloadStarting, setDownloadStarting] = useState(false);
+  const [downloadsLoading, setDownloadsLoading] = useState(false);
+  const [removingDownload, setRemovingDownload] = useState("");
+  const [downloadError, setDownloadError] = useState("");
+  const [playerMode, setPlayerMode] = useState<"video" | "music">("video");
+  const [isInView, setIsInView] = useState(true);
+
+  const currentVideoId = useMemo(() => (sourceUrl ? extractYouTubeVideoId(sourceUrl) : ""), [sourceUrl]);
+  const currentThumbnail = currentVideoId ? `https://i.ytimg.com/vi/${currentVideoId}/mqdefault.jpg` : undefined;
+  const downloadedMatch = useMemo(() => {
+    if (!currentVideoId) return null;
+    const token = `[${currentVideoId}]`;
+    return downloads.find((item) => item.filename.includes(token)) ?? null;
+  }, [downloads, currentVideoId]);
+  const isAlreadyDownloaded = Boolean(downloadedMatch);
 
   const hasActiveStream = Boolean(hlsSource || fallbackSource);
   const showSavedHistoryCard = Boolean(sourceUrl) && (closed || needsReopen);
@@ -228,6 +268,116 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
       setOsdMessage("");
     }, 1300);
   }, []);
+
+  const refreshDownloads = useCallback(async () => {
+    try {
+      const response = await fetch("/api/player/downloads", { cache: "no-store" });
+      const result = await response.json() as { ok?: boolean; error?: string; downloads?: PlayerDownload[]; jobs?: PlayerDownloadJob[] };
+      if (!response.ok || !result.ok) throw new Error(result.error || "Could not load video downloads.");
+      const nextDownloads = Array.isArray(result.downloads) ? result.downloads : [];
+      const nextJobs = Array.isArray(result.jobs) ? result.jobs : [];
+      setDownloads(nextDownloads);
+      setDownloadJobs(nextJobs);
+      if (downloadJobId) {
+        const job = nextJobs.find((item) => item.id === downloadJobId);
+        if (job?.state === "complete") {
+          setDownloadJobId("");
+          setDownloadError("");
+          showOsd("Saved in Downloads");
+        } else if (job?.state === "error") {
+          setDownloadJobId("");
+          setDownloadError(job.error || "The video download failed.");
+        }
+      }
+    } catch (downloadFailure) {
+      setDownloadError(downloadFailure instanceof Error ? downloadFailure.message : "Could not load video downloads.");
+    } finally {
+      setDownloadsLoading(false);
+    }
+  }, [downloadJobId, showOsd]);
+
+  const startVideoDownload = async () => {
+    if (!sourceUrl || downloadStarting || downloadJobId) return;
+    setDownloadStarting(true);
+    setDownloadError("");
+    setControlsVisible(true);
+    try {
+      const response = await fetch("/api/player/downloads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceUrl, quality: activeQualityHint }),
+      });
+      const result = await response.json() as { ok?: boolean; error?: string; job?: PlayerDownloadJob };
+      if (!response.ok || !result.ok || !result.job?.id) throw new Error(result.error || "Could not start the video download.");
+      setDownloadJobId(result.job.id);
+      setDownloadsOpen(true);
+      showOsd("Download started");
+    } catch (downloadFailure) {
+      setDownloadError(downloadFailure instanceof Error ? downloadFailure.message : "Could not start the video download.");
+    } finally {
+      setDownloadStarting(false);
+    }
+  };
+
+  const removeVideoDownload = async (filename: string) => {
+    if (removingDownload) return;
+    setRemovingDownload(filename);
+    setDownloadError("");
+    try {
+      const response = await fetch("/api/player/downloads", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename }),
+      });
+      const result = await response.json() as { ok?: boolean; error?: string };
+      if (!response.ok || !result.ok) throw new Error(result.error || "Could not remove that video.");
+      setDownloads((current) => current.filter((item) => item.filename !== filename));
+    } catch (downloadFailure) {
+      setDownloadError(downloadFailure instanceof Error ? downloadFailure.message : "Could not remove that video.");
+    } finally {
+      setRemovingDownload("");
+    }
+  };
+
+  useEffect(() => {
+    if (!sourceUrl && !downloadJobId) return;
+    void refreshDownloads();
+    if (!downloadJobId) return;
+    const timer = setInterval(() => void refreshDownloads(), 2200);
+    return () => clearInterval(timer);
+  }, [sourceUrl, downloadJobId, refreshDownloads]);
+
+  // Track whether the inline player is visible in the viewport.
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        setIsInView(Boolean(entry?.isIntersecting));
+      },
+      { threshold: 0.15 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [closed, needsReopen]);
+
+  // In Video mode, auto-pause if the user scrolls away or leaves the browser tab.
+  useEffect(() => {
+    if (playerMode === "video" && !isInView && playing) {
+      videoRef.current?.pause();
+    }
+  }, [playerMode, isInView, playing]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden && playerMode === "video") {
+        videoRef.current?.pause();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [playerMode]);
 
   const bumpControlsVisibility = useCallback(() => {
     setControlsVisible(true);
@@ -1117,6 +1267,36 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
         </div>
       )}
 
+      <DownloadsLibraryModal
+        open={downloadsOpen}
+        onClose={() => setDownloadsOpen(false)}
+        onReopen={() => setDownloadsOpen(true)}
+        initialFilename={downloadedMatch?.filename}
+        onDownloadsChange={(next) => setDownloads(next)}
+      />
+
+      {!isInView && !closed && !needsReopen && playerMode === "music" && ready && (
+        <MiniDiscPlayer
+          title={streamTitle}
+          thumbnailUrl={currentThumbnail}
+          playing={playing}
+          currentTime={currentTime}
+          duration={duration}
+          mode={playerMode}
+          onToggleMode={() => setPlayerMode((m) => (m === "music" ? "video" : "music"))}
+          onTogglePlay={() => { void togglePlayback(); }}
+          onSeek={(next) => {
+            if (videoRef.current) videoRef.current.currentTime = next;
+            setCurrentTime(next);
+          }}
+          loop={loop}
+          onToggleLoop={() => setLoop((v) => !v)}
+          onExpand={() => frameRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })}
+          expandLabel="Player"
+          onClose={() => { videoRef.current?.pause(); }}
+        />
+      )}
+
       {/* Bottom overlay control bar (YouTube-style fade & hover reveal) */}
       <div
         onMouseEnter={() => { controlsHoveredRef.current = true; setControlsVisible(true); }}
@@ -1217,6 +1397,66 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
             }}
             className="hidden h-1 w-20 cursor-pointer accent-violet-500 sm:block"
           />
+
+          {sourceUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isAlreadyDownloaded) {
+                  setDownloadsOpen(true);
+                  setControlsVisible(true);
+                  return;
+                }
+                void startVideoDownload();
+              }}
+              disabled={!isAlreadyDownloaded && (!ready || downloadStarting || Boolean(downloadJobId))}
+              aria-label={isAlreadyDownloaded ? "Downloaded — open library" : downloadJobId ? "Video download in progress" : "Save video to downloads"}
+              title={isAlreadyDownloaded ? "Already saved in Downloads — click to play or manage" : downloadJobId ? "Video download in progress" : "Save video to downloads folder"}
+              className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[11px] transition disabled:cursor-wait disabled:opacity-50 ${
+                isAlreadyDownloaded
+                  ? "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 hover:text-emerald-200"
+                  : "text-zinc-200 hover:bg-white/15 hover:text-white"
+              }`}
+            >
+              {downloadStarting || downloadJobId ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isAlreadyDownloaded ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {downloadJobId ? "Downloading…" : downloadStarting ? "Starting…" : isAlreadyDownloaded ? "Downloaded" : "Download"}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => { setDownloadsOpen(true); setControlsVisible(true); }}
+            aria-label="Open downloads library"
+            title="Open Downloads Library"
+            className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg transition ${downloadsOpen ? "bg-violet-500/25 text-violet-200" : "text-zinc-200 hover:bg-white/15 hover:text-white"}`}
+          >
+            <FolderDown className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPlayerMode((m) => (m === "music" ? "video" : "music"));
+              showOsd(playerMode === "music" ? "Video mode (pauses when away)" : "Music mode (keeps playing)");
+            }}
+            aria-label={playerMode === "music" ? "Switch to video mode" : "Switch to music mode"}
+            title={playerMode === "music" ? "Music mode — keeps playing when you scroll or switch tabs" : "Video mode — pauses automatically when you scroll or leave"}
+            className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-medium transition ${
+              playerMode === "music"
+                ? "bg-violet-500/25 text-violet-200 hover:bg-violet-500/35"
+                : "text-zinc-200 hover:bg-white/15 hover:text-white"
+            }`}
+          >
+            {playerMode === "music" ? <Headphones className="h-3.5 w-3.5" /> : <Video className="h-3.5 w-3.5" />}
+            <span className="hidden md:inline">{playerMode === "music" ? "Music" : "Video"}</span>
+          </button>
 
           <span className="flex-1" />
 

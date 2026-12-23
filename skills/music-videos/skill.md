@@ -41,3 +41,15 @@ Arguments:
 - `max_hops` (integer, optional): maximum number of track selections before ending the session, from 1 to 20. Defaults to `4`.
 
 Returns: JSON-compatible object with `ok`, `played` (array of played tracks with `video_id`, `title`, `subtitle`, and `url`), and `next_recommendations` (array of the latest unplayed track suggestions), or `error` on failure.
+
+- `quick_search(query, limit=10)`: Instant non-blocking YouTube Music search returning link tracks without opening a blocking choice card.
+
+
+## Function: quick_search
+Instant non-blocking YouTube Music song search for inline TrackListCard refresh without opening a choice card.
+
+Arguments:
+- `query` (string, required): song, artist, or mood to search.
+- `limit` (integer, optional): maximum results, from 1 to 20. Defaults to `10`.
+
+Returns: JSON-compatible object with `ok` and `results` list of link tracks.

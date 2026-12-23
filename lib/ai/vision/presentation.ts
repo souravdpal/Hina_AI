@@ -18,7 +18,7 @@ const VALID_RATIOS = new Set<GalleryRatio>(["auto", "16:9", "16:10", "4:3", "1:1
 const VALID_SIZES = new Set<GallerySize>(["compact", "medium", "large"]);
 const VALID_CAPTIONS = new Set<GalleryCaptions>(["below", "overlay", "none"]);
 
-const DIRECTIVE_RE = /<(?:hina-gallery|image[- ]gallery|gallery)\b([^>]*)\/?>/gi;
+const DIRECTIVE_RE = /<(?:hina-gallery|hina-music-card|image[- ]gallery|gallery)\b([^>]*)\/?>/gi;
 const ATTR_RE = /([a-zA-Z_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 
 export function parseGalleryDirective(content: string): {
@@ -29,22 +29,28 @@ export function parseGalleryDirective(content: string): {
 
   const cleanContent = content.replace(DIRECTIVE_RE, (_full, attrString: string) => {
     const parsed: GalleryPresentation = {};
+    let explicitRatio: GalleryRatio | undefined;
+    let shapeRatio: GalleryRatio | undefined;
     let match: RegExpExecArray | null;
     ATTR_RE.lastIndex = 0;
 
     while ((match = ATTR_RE.exec(attrString)) !== null) {
       const key = match[1].toLowerCase();
       const val = (match[2] ?? match[3] ?? match[4] ?? "").trim();
+      const normalizedVal = val.toLowerCase();
       if (!val) continue;
 
-      if (key === "layout" && VALID_LAYOUTS.has(val as GalleryLayout)) {
-        parsed.layout = val as GalleryLayout;
-      } else if ((key === "ratio" || key === "aspectratio" || key === "aspect") && VALID_RATIOS.has(val as GalleryRatio)) {
-        parsed.ratio = val as GalleryRatio;
-      } else if (key === "size" && VALID_SIZES.has(val as GallerySize)) {
-        parsed.size = val as GallerySize;
-      } else if (key === "captions" && VALID_CAPTIONS.has(val as GalleryCaptions)) {
-        parsed.captions = val as GalleryCaptions;
+      if (key === "layout" && VALID_LAYOUTS.has(normalizedVal as GalleryLayout)) {
+        parsed.layout = normalizedVal as GalleryLayout;
+      } else if ((key === "ratio" || key === "aspectratio" || key === "aspect" || key === "aspect_ratio") && VALID_RATIOS.has(normalizedVal as GalleryRatio)) {
+        explicitRatio = normalizedVal as GalleryRatio;
+      } else if (key === "shape") {
+        const shapeRatios: Record<string, GalleryRatio> = { landscape: "16:9", wide: "16:10", portrait: "4:5", square: "1:1", tall: "9:16" };
+        shapeRatio = shapeRatios[normalizedVal];
+      } else if (key === "size" && VALID_SIZES.has(normalizedVal as GallerySize)) {
+        parsed.size = normalizedVal as GallerySize;
+      } else if (key === "captions" && VALID_CAPTIONS.has(normalizedVal as GalleryCaptions)) {
+        parsed.captions = normalizedVal as GalleryCaptions;
       } else if (key === "columns" || key === "cols") {
         const n = Number(val);
         if (n >= 1 && n <= 4) parsed.columns = Math.round(n) as 1 | 2 | 3 | 4;
@@ -55,6 +61,7 @@ export function parseGalleryDirective(content: string): {
         parsed.title = val.slice(0, 80);
       }
     }
+    if (explicitRatio || shapeRatio) parsed.ratio = explicitRatio ?? shapeRatio;
 
     if (Object.keys(parsed).length > 0) {
       presentation = parsed;
@@ -119,7 +126,6 @@ export function detectOrientation(
 export interface GalleryAutoContext {
   query?: string;
   userPrompt?: string;
-  hasProse?: boolean;
 }
 
 export function resolveGalleryPresentation(
@@ -138,11 +144,9 @@ export function resolveGalleryPresentation(
   const wantsSquare = /\b(?:square|avatar|icon|logo|profile\s*pic|pfp|dp|album|cover)\b/i.test(ctxText);
 
   const explicitLayout = explicit?.layout && explicit.layout !== "auto" ? explicit.layout : "auto";
-  let layout: GalleryLayout = (context?.hasProse && !wantsMultiple && (explicitLayout === "row" || explicitLayout === "grid")) ? "hero" : explicitLayout;
+  let layout: GalleryLayout = explicitLayout;
   if (layout === "auto") {
     if (count === 1 || ((wantsWallpaper || wantsPhone) && !wantsMultiple)) {
-      layout = "hero";
-    } else if (context?.hasProse && !wantsMultiple) {
       layout = "hero";
     } else if (count === 2) {
       layout = "row";
@@ -176,7 +180,7 @@ export function resolveGalleryPresentation(
 
   const size: GallerySize =
     explicit?.size ??
-    (wantsPhone || wantsSquare || (context?.hasProse && !wantsMultiple)
+    (wantsPhone || wantsSquare
       ? "compact"
       : layout === "hero"
         ? "large"
@@ -188,7 +192,7 @@ export function resolveGalleryPresentation(
 
   const limit =
     explicit?.limit ??
-    ((wantsWallpaper || wantsPhone || (context?.hasProse && !wantsMultiple)) && layout === "hero"
+    ((wantsWallpaper || wantsPhone) && layout === "hero"
       ? 1
       : undefined);
 
@@ -203,25 +207,13 @@ export function resolveGalleryPresentation(
   };
 }
 
-export interface GalleryAutoContext {
-  query?: string;
-  userPrompt?: string;
-  hasProse?: boolean;
-}
-
 export function inferGalleryPresentation(
   explicit: GalleryPresentation | null | undefined,
   items: Array<{ width?: number; height?: number }>,
   context?: GalleryAutoContext,
 ): GalleryPresentation {
-  const ctxEarly = `${context?.userPrompt ?? ""} ${context?.query ?? ""}`.toLowerCase();
-  const userWantsMultiple = /\b(?:grid|more|many|multiple|all|set|gallery|collection|options|examples|\d{1,2}\s+(?:pics|photos|images|wallpapers))\b/i.test(ctxEarly);
-  const isWallpaperReq = /\b(?:wall?a?p+a?p+e?r|wal+paper|desktop|background|banner|4k|ultrawide)\b/i.test(ctxEarly);
   if (explicit && Object.keys(explicit).length > 0) {
-    // Keep gorgeous hero + horizontal scroll strip for wallpapers unless user explicitly asked for a grid/multiple
-    if (isWallpaperReq && !userWantsMultiple && explicit.layout !== "carousel" && explicit.layout !== "masonry") {
-      return { ...explicit, layout: "hero", ratio: explicit.ratio && explicit.ratio !== "auto" ? explicit.ratio : "16:9", size: "large", captions: "overlay" };
-    }
+    // The model's tag is the user's rendering instruction; never rewrite it from prompt heuristics.
     return explicit;
   }
 
@@ -246,10 +238,8 @@ export function inferGalleryPresentation(
   if (wantsPortrait && !wantsMultiple) {
     return { layout: "grid", ratio: "4:5", size: "medium", captions: "overlay", limit: 2 };
   }
-  if (context?.hasProse && !wantsMultiple) {
-    const ratio: GalleryRatio =
-      dominant === "portrait" ? "4:5" : dominant === "square" ? "1:1" : "16:9";
-    return { layout: "hero", ratio, size: "compact", captions: "overlay" };
+  if (!wantsMultiple) {
+    return { layout: "row", ratio: "1:1", size: "medium", captions: "below", limit: 2 };
   }
   return { layout: "auto", ratio: "auto", size: "medium", captions: "below" };
 }

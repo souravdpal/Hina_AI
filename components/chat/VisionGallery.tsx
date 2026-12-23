@@ -101,7 +101,7 @@ export function VisionGallery({
   onMoreLikeThis,
   onSavedChange,
 }: VisionGalleryProps) {
-  const searchKey = `${search.searchId ?? ""}:${search.query}:${search.results.length}`;
+  const searchKey = `${search.searchId ?? ""}:${search.query}:${search.results.length}:${presentation ? JSON.stringify(presentation) : "auto"}`;
   const [state, setState] = useState(() => ({
     key: searchKey,
     items: search.results,
@@ -179,7 +179,7 @@ export function VisionGallery({
   const canLoadMore = canRevealLocal || (hasMore && Boolean(activeSearchId));
 
   const effectivePresentation =
-    renderedItems.length === 1
+    renderedItems.length === 1 && (!presentation?.layout || presentation.layout === "auto")
       ? { ...presentation, layout: "hero" as const, columns: 1 as const, size: presentation?.size ?? ("large" as const) }
       : presentation;
   const resolved = resolveGalleryPresentation(effectivePresentation, renderedItems);
@@ -449,6 +449,9 @@ export function VisionGallery({
         : resolved.columns === 4
           ? "grid grid-cols-2 gap-2.5 sm:grid-cols-4"
           : "grid grid-cols-2 gap-2.5 sm:grid-cols-3";
+  const explicitGridColumns = presentation?.columns
+    ? { gridTemplateColumns: `repeat(${resolved.columns}, minmax(0, 1fr))` }
+    : undefined;
 
   return (
     <section aria-label={`Images for ${search.query}`} className={`w-full ${widthClass}`}>
@@ -459,7 +462,7 @@ export function VisionGallery({
       )}
 
       {resolved.layout === "hero" ? (() => {
-        const heroPool = visibleList.slice(0, 12);
+        const heroPool = renderedItems;
         const safeHeroIdx = Math.min(heroIndex, Math.max(0, heroPool.length - 1));
         const heroItem = heroPool[safeHeroIdx];
         const heroSaved = Boolean(heroItem.id && savedIds.has(heroItem.id));
@@ -514,7 +517,7 @@ export function VisionGallery({
                 </div>
 
                 {/* Bottom frosted caption + resolution pill */}
-                {(heroCaption || heroRes) && (
+                {resolved.captions === "overlay" && (heroCaption || heroRes) && (
                   <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-end justify-between gap-2">
                     {heroCaption && (
                       <span className="max-w-[75%] truncate rounded-full bg-black/40 px-3.5 py-1.5 text-[12px] font-medium text-white/95 ring-1 ring-white/15 backdrop-blur-xl">
@@ -531,9 +534,17 @@ export function VisionGallery({
               </div>
             </div>
 
-            {visibleList.length > 1 && (
+            {resolved.captions === "below" && (heroCaption || domainOf(heroItem.url)) && (
+              <figcaption className="flex items-center justify-between gap-2 px-0.5">
+                <p className="truncate text-[12px] font-medium text-zinc-700 dark:text-zinc-300">
+                  {heroCaption || domainOf(heroItem.url)}
+                </p>
+              </figcaption>
+            )}
+
+            {renderedItems.length > 1 && (
               <div className="flex gap-2.5 overflow-x-auto px-2 pb-1 pt-0.5 hina-no-scrollbar hina-edge-fade-x">
-                {visibleList.slice(0, 12).map((item, idx) => {
+                {renderedItems.map((item, idx) => {
                   const active = idx === safeHeroIdx;
                   return (
                     <button
@@ -555,7 +566,6 @@ export function VisionGallery({
                         loading="lazy"
                         className="h-full w-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
                         fallbackClassName="h-full w-full"
-                        onImageClick={() => setHeroIndex(idx)}
                       />
                     </button>
                   );
@@ -574,7 +584,13 @@ export function VisionGallery({
               renderCard(
                 item,
                 index,
-                "w-[68%] shrink-0 snap-start sm:w-[44%]",
+                resolved.columns === 1
+                  ? "w-[92%] shrink-0 snap-start sm:w-[80%]"
+                  : resolved.columns === 3
+                    ? "w-[54%] shrink-0 snap-start sm:w-[31%]"
+                    : resolved.columns === 4
+                      ? "w-[45%] shrink-0 snap-start sm:w-[23%]"
+                      : "w-[68%] shrink-0 snap-start sm:w-[44%]",
               ),
             )}
           </div>
@@ -600,13 +616,13 @@ export function VisionGallery({
           )}
         </div>
       ) : resolved.layout === "masonry" ? (
-        <div className="[columns:190px] gap-2.5 space-y-2.5 sm:[columns:210px]">
+        <div className="gap-2.5 space-y-2.5" style={{ columnCount: resolved.columns }}>
           {renderedItems.map((item, index) =>
             renderCard(item, index, "mb-2.5 inline-block w-full break-inside-avoid", true),
           )}
         </div>
       ) : (
-        <div className={gridColsClass}>
+        <div className={gridColsClass} style={explicitGridColumns}>
           {renderedItems.map((item, index) => renderCard(item, index))}
         </div>
       )}

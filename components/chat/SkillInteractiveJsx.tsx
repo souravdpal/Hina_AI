@@ -7,7 +7,7 @@ import type { SkillGuiArtifact, SkillJsxNode } from "@/interface/chat";
 import { ProtectedImage } from "./ProtectedImage";
 import { SkillChart } from "./SkillChart";
 
-type Props = { artifact: SkillGuiArtifact };
+type Props = { artifact: SkillGuiArtifact; active?: boolean };
 type Fields = Record<string, string>;
 
 const allowed = new Set(["div", "section", "article", "h1", "h2", "h3", "p", "span", "strong", "em", "small", "ul", "ol", "li", "label", "button", "input", "textarea", "img", "chart"]);
@@ -107,11 +107,15 @@ function renderNode(node: SkillJsxNode | string, path: string, fields: Fields, s
   }
 }
 
-export function SkillInteractiveJsx({ artifact }: Props) {
+export function SkillInteractiveJsx({ artifact, active = true }: Props) {
   const [fields, setFieldsState] = useState<Fields>(() => initialFieldValues(artifact.tree));
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState("");
+  const [expired, setExpired] = useState(false);
   const [error, setError] = useState("");
+  const isClosed = !active || expired;
+  const [collapsed, setCollapsed] = useState(isClosed);
+  const [dismissed, setDismissed] = useState(false);
   const required = useMemo(() => {
     const names = new Set<string>();
     if (artifact.tree) collectRequired(artifact.tree, names);
@@ -121,7 +125,7 @@ export function SkillInteractiveJsx({ artifact }: Props) {
 
   const setFields = (name: string, value: string) => setFieldsState((previous) => ({ ...previous, [name]: value }));
   const sendAction = async (action: string) => {
-    if (!artifact.runId || !artifact.requestId || !tree || busy || submitted) return;
+    if (!artifact.runId || !artifact.requestId || !tree || busy || submitted || !active || expired) return;
     if (action === "submit" && required.some((name) => !fields[name]?.trim())) {
       setError("Fill in the required answer first.");
       return;
@@ -135,16 +139,25 @@ export function SkillInteractiveJsx({ artifact }: Props) {
         body: JSON.stringify({ runId: artifact.runId, requestId: artifact.requestId, value: { action, fields } }),
       });
       const body = await response.json().catch(() => ({})) as { error?: string };
+      if (response.status === 409) {
+        setExpired(true);
+        return;
+      }
       if (!response.ok) throw new Error(body.error || "Could not send this response.");
       setSubmitted(required.length ? fields[required[0]]?.trim() || action : actionLabel(tree, action) || "Choice sent");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not send this response.");
+      const msg = cause instanceof Error ? cause.message : "Could not send this response.";
+      if (/no longer waiting/i.test(msg)) {
+        setExpired(true);
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  if (!tree) return null;
+  if (dismissed || !tree) return null;
   if (submitted) {
     return (
       <section className="col-span-full overflow-hidden rounded-2xl border border-violet-200/80 bg-white shadow-sm dark:border-violet-500/20 dark:bg-zinc-950">
@@ -157,17 +170,39 @@ export function SkillInteractiveJsx({ artifact }: Props) {
     );
   }
   return (
-    <section className="col-span-full overflow-hidden rounded-2xl border border-violet-200/80 bg-white shadow-sm dark:border-violet-500/20 dark:bg-zinc-950">
+    <section
+      aria-disabled={isClosed}
+      className={`col-span-full overflow-hidden rounded-2xl border border-violet-200/80 bg-white shadow-sm transition-opacity duration-300 dark:border-violet-500/20 dark:bg-zinc-950 ${
+        isClosed ? "opacity-75" : ""
+      }`}
+    >
       <header className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/80 px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/70">
-        <span className="h-2 w-2 rounded-full bg-violet-500" />
+        <span className={`h-2 w-2 rounded-full ${isClosed ? "bg-zinc-400" : "bg-violet-500"}`} />
         <h3 className="truncate text-xs font-semibold text-zinc-700 dark:text-zinc-200">{artifact.label || "Hina has a question"}</h3>
-        {submitted && <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400"><Check className="h-3.5 w-3.5" />Sent</span>}
+        <div className="ml-auto flex items-center gap-1.5">
+          {isClosed && <span className="text-[11px] text-zinc-400 dark:text-zinc-500">Closed</span>}
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            aria-label={collapsed ? "Expand card" : "Collapse card"}
+            className="hina-chip rounded-full px-2 py-0.5 text-[11px] opacity-75 hover:opacity-100"
+          >
+            {collapsed ? "▾" : "▴"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setDismissed(true)}
+            aria-label="Close card"
+            className="hina-chip h-6 w-6 rounded-full text-xs opacity-75 hover:opacity-100"
+          >
+            ×
+          </button>
+        </div>
       </header>
       <div className="space-y-3 p-4">
-        {renderNode(tree, "root", fields, setFields, (action) => void sendAction(action), busy || Boolean(submitted))}
-        {error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+        {!collapsed && renderNode(tree, "root", fields, setFields, (action) => { if (String((action as { value?: unknown })?.value ?? "").toLowerCase() === "skip") { setCollapsed(true); } void sendAction(action); }, busy || Boolean(submitted) || isClosed)}
+        {!collapsed && error && !isClosed && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
         {busy && <p className="inline-flex items-center gap-2 text-xs text-violet-600 dark:text-violet-300"><Loader2 className="h-3.5 w-3.5 animate-spin" />Sending your answer to Hina…</p>}
-        {submitted && <p className="flex items-start gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-xs leading-5 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200"><Send className="mt-0.5 h-3.5 w-3.5 shrink-0" />Hina has your answer and is continuing.</p>}
       </div>
     </section>
   );

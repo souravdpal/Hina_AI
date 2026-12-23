@@ -105,9 +105,14 @@ export function evaluateSemanticRelevance(
     };
   }
 
-  // 1. Subject identity coverage
-  const matchedTokens = subjectTokens.filter((token) => haystack.includes(token));
-  const titleMatched = subjectTokens.filter((token) => titleAndDesc.includes(token));
+  // 1. Subject identity coverage (word-level matching prevents false substring hits)
+  const haystackWords = new Set(haystack.match(/[\p{L}\p{N}]+/gu) ?? []);
+  const titleWords = new Set(titleAndDesc.match(/[\p{L}\p{N}]+/gu) ?? []);
+  const tokenMatches = (token: string, wordSet: Set<string>, rawText: string) =>
+    wordSet.has(token) || (token.length >= 5 && rawText.includes(token));
+
+  const matchedTokens = subjectTokens.filter((token) => tokenMatches(token, haystackWords, haystack));
+  const titleMatched = subjectTokens.filter((token) => tokenMatches(token, titleWords, titleAndDesc));
   let subjectCoverage = matchedTokens.length / subjectTokens.length;
 
   // For multi-word names/subjects (e.g., "Emilia Clarke"), require all core tokens
@@ -133,12 +138,34 @@ export function evaluateSemanticRelevance(
     };
   }
 
+  // Require the image's own title/description to reference the subject for multi-word subjects
+  // (prevents random images on an unrelated page or URL-only matches from sneaking in).
+  if (subjectTokens.length >= 2 && titleMatched.length === 0) {
+    return {
+      semanticScore: 0.2,
+      subjectCoverage: 0.25,
+      intentAlignment: 0,
+      exclusionPenalty: 0,
+      method: "lexical_intent",
+      rejectReason: "subject not present in image title or description",
+    };
+  }
+  if ((result.providerId === "web-scrape" || result.providerId === "openverse") && titleMatched.length < subjectTokens.length) {
+    return {
+      semanticScore: 0.2,
+      subjectCoverage: titleMatched.length / subjectTokens.length,
+      intentAlignment: 0,
+      exclusionPenalty: 0,
+      method: "lexical_intent",
+      rejectReason: "noisy provider result lacked full subject in title",
+    };
+  }
+
   // Bonus for exact phrase match or title match
   if (subjectRaw.length > 3 && titleAndDesc.includes(subjectRaw)) {
     subjectCoverage = Math.min(1, subjectCoverage + 0.1);
   } else if (titleMatched.length === 0) {
-    // Subject only appeared in URL/source, not in title or description: slightly weaker confidence
-    subjectCoverage = Math.max(0.55, subjectCoverage * 0.85);
+    subjectCoverage = Math.max(0.35, subjectCoverage * 0.75);
   }
 
   // 2. Exclusions & spam/fan-edit/ad check

@@ -401,7 +401,7 @@ export async function runSkillFunction(
     const pythonExecutable = existsSync(projectPython) ? projectPython : "python3";
     const needsPlayerRuntime = skillId === "player" || skillId === "music-videos";
     const sessionEnv = sessionDirectory ? { HINA_SESSION_DIR: sessionDirectory } : {};
-    const inputFilesEnv = skillId === "manage-files" && interactionOwnerId !== undefined ? {
+    const inputFilesEnv = interactionOwnerId !== undefined && skillId === "manage-files" ? {
       HINA_INPUT_DIR: inputDirectory(interactionOwnerId),
       HINA_SESSION_DIR: sessionDirectory,
       HINA_SESSION_FILE_REFS_JSON: JSON.stringify(inputFiles.filter((file) => isUploadedFileId(file.id)).map(({ id, filename, size, mimeType }) => ({
@@ -411,6 +411,19 @@ export async function runSkillFunction(
         mimeType,
         path: path.join(inputDirectory(interactionOwnerId), `${id}--${path.basename(filename.replaceAll("\\", "/"))}`),
       }))),
+    } : interactionOwnerId !== undefined && skillId === "vision-ocr" ? {
+      HINA_OCR_FILES_JSON: JSON.stringify(inputFiles
+        .flatMap((file) => {
+          if (!isUploadedFileId(file.id)) return [];
+          const filename = path.basename(file.filename.replaceAll("\\", "/"));
+          const extension = path.extname(filename).toLowerCase();
+          const extensionMime: Record<string, string> = {
+            ".avif": "image/avif", ".bmp": "image/bmp", ".gif": "image/gif", ".jpeg": "image/jpeg",
+            ".jpg": "image/jpeg", ".png": "image/png", ".tif": "image/tiff", ".tiff": "image/tiff", ".webp": "image/webp",
+          };
+          const mimeType = file.mimeType.toLowerCase().startsWith("image/") ? file.mimeType : extensionMime[extension];
+          return mimeType ? [{ id: file.id, filename, size: file.size, mimeType, path: file.storagePath }] : [];
+        })),
     } : {};
     const playerDesktopEnv = needsPlayerRuntime ? {
       HOME: process.env.HOME ?? os.homedir(),
@@ -452,7 +465,9 @@ export async function runSkillFunction(
         ? shellTimeoutSeconds * 1_000 + 245_000
         : skillId === "manage-files"
           ? 30_000
-          : 10_000;
+          : skillId === "vision-ocr"
+            ? 45_000
+            : 10_000;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const armTimeout = (delay: number) => {
       if (timer) clearTimeout(timer);
