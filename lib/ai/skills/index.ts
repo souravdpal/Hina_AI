@@ -105,7 +105,7 @@ function normalizeGuiEvent(raw: unknown): ChatStreamEvent | null {
   }
   if (event.kind !== "artifact" || !event.artifact || typeof event.artifact !== "object") return null;
   const item = event.artifact as Record<string, unknown>;
-  const kinds = new Set(["image", "video", "player", "site", "link", "download", "file", "html", "jsx", "chess_board", "chess_move", "terminal", "diff", "file_tree", "permission_request"]);
+  const kinds = new Set(["image", "video", "player", "site", "link", "download", "file", "html", "jsx", "chess_board", "chess_move", "terminal", "diff", "file_tree", "permission_request", "yt_feed"]);
   if (typeof item.kind !== "string" || !kinds.has(item.kind)) return null;
   const kind = item.kind as SkillGuiArtifact["kind"];
   let url: string | undefined;
@@ -113,7 +113,17 @@ function normalizeGuiEvent(raw: unknown): ChatStreamEvent | null {
   let tree: SkillGuiArtifact["tree"] | undefined;
   let runId: string | undefined;
   let requestId: string | undefined;
-  if (kind === "terminal") {
+  if (kind === "yt_feed") {
+    const f = typeof item.feed === "string" ? item.feed.trim().toLowerCase() : "recommended";
+    return {
+      type: "skill_artifact",
+      artifact: {
+        kind: "yt_feed",
+        feed: ["recommended", "subs", "history", "watchlater", "liked"].includes(f) ? f : "recommended",
+        ...(typeof item.label === "string" && item.label.trim() ? { label: item.label.trim().slice(0, 120) } : {}),
+      },
+    };
+  } else if (kind === "terminal") {
     if (typeof item.command !== "string" || typeof item.exitCode !== "number" || typeof item.durationMs !== "number") return null;
   } else if (kind === "diff") {
     if (typeof item.path !== "string" || typeof item.diff !== "string" || item.diff.length > 100_000) return null;

@@ -313,3 +313,18 @@ def chess_move(uci_move: str, fen: str, skill_level: int, game_id: str, evaluati
             "evaluation": score,
         },
     })
+
+
+def yt_feed(feed: str = "recommended", label: str = "YouTube Feed") -> None:
+  """Render the interactive inline YouTube feed card inside the chat message."""
+  clean_feed = str(feed or "recommended").strip().lower()
+  if clean_feed not in ("recommended", "subs", "history", "watchlater", "liked"):
+    clean_feed = "recommended"
+  _send({
+      "kind": "artifact",
+      "artifact": {
+          "kind": "yt_feed",
+          "feed": clean_feed,
+          "label": _text(label, "label", 120),
+      },
+  })

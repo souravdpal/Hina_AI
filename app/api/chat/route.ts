@@ -256,7 +256,7 @@ export async function POST(request: Request) {
   if (mode === "rp" && (!rpCharacterId || !/^[\w-]{1,100}$/.test(rpCharacterId))) return NextResponse.json({ error: "Choose a saved RP character before chatting." }, { status: 400 });
   if (!modes.includes(mode as (typeof modes)[number])) return NextResponse.json({ error: "Choose a valid chat mode." }, { status: 400 });
   const regenerate = requestBody.regenerate === true;
-  const allowCrossModeContext = requestBody.allowCrossModeContext === true;
+  const allowCrossModeContext = requestBody.allowCrossModeContext !== false;
   const silentPrompt = requestBody.silentPrompt === true;
   const modelContext = typeof requestBody.modelContext === "string" ? requestBody.modelContext.slice(0, 5000) : "";
 

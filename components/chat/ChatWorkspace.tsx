@@ -207,7 +207,7 @@ export function ChatWorkspace() {
   const [attachedFiles, setAttachedFiles] = useState<UploadedChatFile[]>([]);
   const [isUploadingFiles, setIsUploadingFiles] = useState(false);
   const [fileError, setFileError] = useState("");
-  const [allowCrossModeContext, setAllowCrossModeContext] = useState(false);
+  const [allowCrossModeContext, setAllowCrossModeContext] = useState(true);
   const isDark = useSyncExternalStore(subscribeTheme, getThemeSnapshot, () => false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<ChatSettings>(DEFAULT_CHAT_SETTINGS);
@@ -1308,6 +1308,35 @@ export function ChatWorkspace() {
                   >
                     <span>My PC (Read-Only)</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      setSessions((current) => current.map((session) =>
+                        session.id !== activeSessionId
+                          ? session
+                          : {
+                              ...session,
+                              updatedAt: "Just now",
+                              messages: [
+                                ...session.messages,
+                                {
+                                  id: `yt-feed-${crypto.randomUUID()}`,
+                                  role: "assistant" as const,
+                                  content: "",
+                                  timestamp: formatTime(),
+                                  mode: session.mode,
+                                  skillArtifacts: [{ kind: "yt_feed" as const, feed: "recommended", label: "YouTube Recommended Feed" }],
+                                },
+                              ],
+                            }
+                      ));
+                      setTimeout(() => scrollToBottom("smooth"), 50);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-zinc-200 transition hover:bg-white/10"
+                  >
+                    <span>My YouTube Feed</span>
+                  </button>
 
                     <button
                       type="button"
@@ -1438,6 +1467,7 @@ export function ChatWorkspace() {
       )}
       <SearchPanel open={searchOpen} initialQuery={input} onClose={() => setSearchOpen(false)} />
       <PcExplorerModal open={pcOpen} onClose={() => setPcOpen(false)} onAskAbout={(prompt) => setInput(prompt)} />
+
     </div>
   );
 }

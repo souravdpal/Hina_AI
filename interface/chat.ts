@@ -29,7 +29,7 @@ export interface Message {
 }
 
 export type SkillGuiArtifact = {
-  kind: "image" | "video" | "player" | "site" | "link" | "download" | "file" | "html" | "jsx" | "chess_board" | "chess_move" | "terminal" | "diff" | "file_tree" | "permission_request";
+  kind: "image" | "video" | "player" | "site" | "link" | "download" | "file" | "html" | "jsx" | "chess_board" | "chess_move" | "terminal" | "diff" | "file_tree" | "permission_request" | "yt_feed";
   url?: string;
   content?: string;
   tree?: SkillJsxNode;
@@ -47,6 +47,7 @@ export type SkillGuiArtifact = {
   quality?: string;
   resumeTime?: number;
   duration?: number;
+  feed?: string;
   uciMove?: string;
   fen?: string;
   gameId?: string;

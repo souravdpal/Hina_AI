@@ -13,7 +13,7 @@ export async function ai(
   q: string,
   mode: ChatMode,
   conversation: { id: string; title: string; regenerate?: boolean; rpCharacterId?: string },
-  allowCrossModeContext = false,
+  allowCrossModeContext = true,
   onEvent?: (event: ChatStreamEvent) => void,
   modelContext?: string,
   silentPrompt = false,

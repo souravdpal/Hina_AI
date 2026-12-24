@@ -1,5 +1,7 @@
 "use client";
 
+import { YouTubeFeedCard } from "./YouTubeFeedCard";
+
 import { useState } from "react";
 import { Download, ExternalLink, Link2, Music2, RefreshCw, Send, Square, Video } from "lucide-react";
 import type { SkillGuiArtifact } from "./types";
@@ -196,7 +198,7 @@ export function SkillArtifacts({
   const linkArtifacts = artifacts.filter(
     (a) => a.kind !== "chess_move" && a.kind !== "player" && a.kind !== "site" && a.kind !== "chess_board"
       && a.kind !== "html" && a.kind !== "jsx" && a.kind !== "terminal" && a.kind !== "diff"
-      && a.kind !== "permission_request" && a.kind !== "file_tree" && a.kind !== "image"
+      && a.kind !== "permission_request" && a.kind !== "file_tree" && a.kind !== "image" && a.kind !== "yt_feed"
       && a.kind !== "video" && a.kind !== "download" && a.kind !== "file",
   );
   const groupAsTrackCard = linkArtifacts.length >= 4 && linkArtifacts.some(isMusicLink);
@@ -212,6 +214,13 @@ export function SkillArtifacts({
           const artifactUrl = artifact.url ?? "";
           const key = artifact.kind + "-" + (artifact.url ?? artifact.label ?? "html") + "-" + index;
           if (artifact.kind === "chess_move") return null;
+          if (artifact.kind === "yt_feed") {
+            return (
+              <div key={`${artifact.kind}-${index}`} className="col-span-full w-full">
+                <YouTubeFeedCard initialFeed={(artifact.feed as "recommended" | "subs" | "history" | "watchlater" | "liked") || "recommended"} />
+              </div>
+            );
+          }
           if (artifact.kind === "player") {
             if (!artifact.sessionId || !artifactUrl) return null;
             return <LocalPlayer key={key} artifact={artifact} />;

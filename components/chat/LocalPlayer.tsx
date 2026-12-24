@@ -1,5 +1,7 @@
 "use client";
 
+import { VideoDrawer } from "./VideoDrawer";
+
 import Hls from "hls.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, Download, ExternalLink, FolderDown, Headphones, History, Loader2, Maximize, Minimize, Pause, Play, Repeat, RotateCcw, Trash2, Video, Volume2, VolumeX, X } from "lucide-react";
@@ -1079,6 +1081,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
     controlsVisible || !playing || !ready || buffering || blocked || Boolean(error) || ended;
 
   return (
+    <>
     <section
       ref={frameRef}
       tabIndex={0}
@@ -1524,5 +1527,17 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
         {!error && ended && !loop && <p className="text-center text-[10px] text-zinc-300/80">Finished · close the player when you’re done to remove its cached chunks.</p>}
       </div>
     </section>
+      <VideoDrawer
+        sourceUrl={sourceUrl}
+        videoId={currentVideoId}
+        onSeek={(sec) => {
+          if (videoRef.current) {
+            videoRef.current.currentTime = sec;
+            void videoRef.current.play().catch(() => {});
+          }
+        }}
+        getCurrentTime={() => videoRef.current?.currentTime ?? 0}
+      />
+    </>
   );
 }

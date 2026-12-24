@@ -295,7 +295,7 @@ def search_music_videos(query: str, limit: int = 5) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 3. Model Tool: Search General YouTube Videos
 # ---------------------------------------------------------------------------
-def search_youtube_videos(query: str, limit: int = 5) -> dict[str, Any]:
+def search_youtube_videos(query: str, limit: int = 5, sort_by: str = "auto") -> dict[str, Any]:
   """Search general YouTube videos and offer local playback without an API key."""
   if not isinstance(query, str) or not query.strip():
     return {"ok": False, "error": "Provide a video search query."}
@@ -307,17 +307,26 @@ def search_youtube_videos(query: str, limit: int = 5) -> dict[str, Any]:
   try:
     import yt_dlp
 
+    from urllib.parse import quote_plus
+    want_latest = sort_by.strip().lower() in ("latest", "date", "newest", "recent") or (
+        sort_by.strip().lower() == "auto"
+        and any(w in clean_query.lower() for w in ("latest", "new video", "newest", "recent", "today", "last upload"))
+    )
     opts = {
         "quiet": True,
         "no_warnings": True,
         "no_color": True,
         "skip_download": True,
         "extract_flat": True,
+        "playlistend": clamped_limit,
     }
+    target = (
+        f"https://www.youtube.com/results?search_query={quote_plus(clean_query)}&sp=CAI%3D"
+        if want_latest
+        else f"ytsearch{clamped_limit}:{clean_query}"
+    )
     with yt_dlp.YoutubeDL(opts) as ydl:
-      info = ydl.extract_info(
-          f"ytsearch{clamped_limit}:{clean_query}", download=False
-      )
+      info = ydl.extract_info(target, download=False)
   except Exception as error:
     return {
         "ok": False,
@@ -332,7 +341,10 @@ def search_youtube_videos(query: str, limit: int = 5) -> dict[str, Any]:
       if not isinstance(entry, dict):
         continue
       vid = entry.get("id")
-      if not isinstance(vid, str) or not vid or vid in seen:
+      if not isinstance(vid, str) or len(vid) != 11 or vid in seen:
+        continue
+      entry_url = str(entry.get("url") or entry.get("webpage_url") or "")
+      if "/channel/" in entry_url or "/@" in entry_url or entry.get("ie_key") == "YoutubeTab":
         continue
       seen.add(vid)
 
@@ -343,11 +355,15 @@ def search_youtube_videos(query: str, limit: int = 5) -> dict[str, Any]:
       duration = _format_duration(
           entry.get("duration_string") or entry.get("duration")
       )
+      upload_date = str(entry.get("upload_date") or "").strip()
+      if len(upload_date) == 8 and upload_date.isdigit():
+        upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+      subtitle = f"{channel} · {upload_date}" if upload_date else channel
       items.append({
           "video_id": vid,
           "title": title,
           "artists": [channel],
-          "subtitle": channel,
+          "subtitle": subtitle,
           "duration": duration,
           "thumb": _pick_thumbnail(entry),
           "url": f"https://www.youtube.com/watch?v={vid}",
@@ -466,4 +482,66 @@ def quick_search(query: str, limit: int = 10) -> dict[str, Any]:
       combined.append({"kind": "link", "label": title, "description": desc, "url": url})
       count += 1
 
+  # Fallback: top up with general yt_dlp YouTube search so combined results never come back empty
+  if len(combined) < cap:
+    try:
+      import yt_dlp
+      need = max(4, cap - len(combined))
+      opts = {
+          "quiet": True,
+          "no_warnings": True,
+          "no_color": True,
+          "skip_download": True,
+          "extract_flat": True,
+          "playlistend": need + 2,
+      }
+      with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(f"ytsearch{need + 2}:{q}", download=False)
+      for entry in (info.get("entries") or []) if isinstance(info, dict) else []:
+        if not isinstance(entry, dict) or len(combined) >= cap:
+          continue
+        vid = str(entry.get("id") or "").strip()
+        if len(vid) != 11 or vid in seen:
+          continue
+        entry_url = str(entry.get("url") or entry.get("webpage_url") or "")
+        if "/channel/" in entry_url or "/@" in entry_url or entry.get("ie_key") == "YoutubeTab":
+          continue
+        seen.add(vid)
+        title = str(entry.get("title") or "YouTube Video")[:200]
+        channel = str(entry.get("channel") or entry.get("uploader") or "YouTube")[:120]
+        duration = _format_duration(entry.get("duration_string") or entry.get("duration"))
+        desc = f"{channel} · YouTube"
+        combined.append({
+            "video_id": vid,
+            "title": title,
+            "artists": [channel],
+            "subtitle": desc,
+            "duration": duration,
+            "thumb": _pick_thumbnail(entry),
+            "url": f"https://www.youtube.com/watch?v={vid}",
+        })
+    except Exception:
+      pass
+
   return {"ok": True, "results": combined[:cap]}
+
+
+# ---------------------------------------------------------------------------
+# 5. Model Tool: Personal YouTube Feed (Inline Gallery Card)
+# ---------------------------------------------------------------------------
+def get_youtube_feed(feed: str = "recommended", limit: int = 12) -> dict[str, Any]:
+  """Show the user's real personalized YouTube feed (recommended, subs, history, watchlater, liked) inline in chat."""
+  clean_feed = str(feed or "recommended").strip().lower()
+  if clean_feed not in ("recommended", "subs", "history", "watchlater", "liked"):
+    clean_feed = "recommended"
+  progress(f"Opening your YouTube {clean_feed} feed...")
+  try:
+    from gui import yt_feed
+    yt_feed(clean_feed, f"YouTube {clean_feed.title()} Feed")
+  except Exception as exc:
+    return {"ok": False, "error": f"Could not render YouTube feed card: {exc}"}
+  return {
+      "ok": True,
+      "feed": clean_feed,
+      "note": "The live interactive YouTube feed card is now displayed inline in chat. Keep your reply to 1 short sentence.",
+  }

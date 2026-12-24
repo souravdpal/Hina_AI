@@ -18,7 +18,7 @@ const VALID_RATIOS = new Set<GalleryRatio>(["auto", "16:9", "16:10", "4:3", "1:1
 const VALID_SIZES = new Set<GallerySize>(["compact", "medium", "large"]);
 const VALID_CAPTIONS = new Set<GalleryCaptions>(["below", "overlay", "none"]);
 
-const DIRECTIVE_RE = /<(?:hina-gallery|hina-music-card|image[- ]gallery|gallery)\b([^>]*)\/?>/gi;
+const DIRECTIVE_RE = /<(?:hina-gallery|hina-music-card|hina-track-list|hina-video-list|image[- ]gallery|gallery)\b([^>]*)\/?>/gi;
 const ATTR_RE = /([a-zA-Z_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 
 export function parseGalleryDirective(content: string): {

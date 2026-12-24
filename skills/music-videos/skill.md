@@ -53,3 +53,11 @@ Arguments:
 - `limit` (integer, optional): maximum results, from 1 to 20. Defaults to `10`.
 
 Returns: JSON-compatible object with `ok` and `results` list of link tracks.
+
+
+## Function: get_youtube_feed
+Show the user's personal YouTube feed inline in chat as a clickable thumbnail gallery (with full player, comments, transcript, and Up Next). Use whenever the user asks for "my feed", "yt feed", "my recommendations", "my subscriptions", "watch history", "watch later", or "liked videos".
+
+Parameters:
+- `feed` (string, optional): One of `"recommended"` (default / For You), `"subs"`, `"history"`, `"watchlater"`, or `"liked"`.
+- `limit` (integer, optional): Number of videos to show initially (default `12`).

@@ -17,6 +17,9 @@ import {
   Trash2,
   Video,
   X,
+  Check,
+  FolderPlus,
+  Plus,
 } from "lucide-react";
 import { MiniDiscPlayer } from "./MiniDiscPlayer";
 
@@ -93,6 +96,66 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
   const [duration, setDuration] = useState(0);
   const [loopOne, setLoopOne] = useState(false);
   const [shuffle, setShuffle] = useState(false);
+  const [playlists, setPlaylists] = useState<{ id: string; name: string; files: string[] }[]>([]);
+  const [activePlaylistId, setActivePlaylistId] = useState<string>("all");
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [assigningFile, setAssigningFile] = useState<string>("");
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("hina_dl_playlists_v1");
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        setPlaylists(
+          parsed.filter(
+            (pl) => pl && typeof pl.id === "string" && typeof pl.name === "string" && Array.isArray(pl.files)
+          )
+        );
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+  }, []);
+
+  const persistPlaylists = (next: { id: string; name: string; files: string[] }[]) => {
+    setPlaylists(next);
+    try {
+      localStorage.setItem("hina_dl_playlists_v1", JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const createPlaylist = (nameRaw: string) => {
+    const name = nameRaw.trim().slice(0, 32);
+    if (!name) return;
+    const id = `pl-${Date.now()}`;
+    const next = [...playlists, { id, name, files: [] }];
+    persistPlaylists(next);
+    setActivePlaylistId(id);
+    setNewPlaylistName("");
+    setCreatingPlaylist(false);
+  };
+
+  const deletePlaylist = (id: string) => {
+    const next = playlists.filter((pl) => pl.id !== id);
+    persistPlaylists(next);
+    if (activePlaylistId === id) setActivePlaylistId("all");
+  };
+
+  const toggleTrackInPlaylist = (playlistId: string, filename: string) => {
+    const next = playlists.map((pl) => {
+      if (pl.id !== playlistId) return pl;
+      const has = pl.files.includes(filename);
+      return {
+        ...pl,
+        files: has ? pl.files.filter((f) => f !== filename) : [...pl.files, filename],
+      };
+    });
+    persistPlaylists(next);
+  };
   const mediaRef = useRef<HTMLVideoElement | null>(null);
 
   const loadDownloads = useCallback(async () => {
@@ -154,18 +217,26 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  const activePlaylist = useMemo(
+    () => playlists.find((pl) => pl.id === activePlaylistId) ?? null,
+    [playlists, activePlaylistId]
+  );
+
   const filtered = useMemo(() => {
     const tokens = search
       .trim()
       .toLowerCase()
       .split(/\s+/)
       .filter(Boolean);
-    if (!tokens.length) return downloads;
-    return downloads.filter((item) => {
+    const pool = activePlaylist
+      ? downloads.filter((item) => activePlaylist.files.includes(item.filename))
+      : downloads;
+    if (!tokens.length) return pool;
+    return pool.filter((item) => {
       const hay = `${cleanDownloadTitle(item.filename)} ${item.filename}`.toLowerCase();
       return tokens.every((tok) => hay.includes(tok));
     });
-  }, [downloads, search]);
+  }, [downloads, search, activePlaylist]);
 
   const activeTrack = useMemo(
     () => downloads.find((item) => item.filename === activeFilename) ?? null,
@@ -395,6 +466,88 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
                 className="w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
               />
             </div>
+            {/* Playlist / Folder Chips */}
+            <div className="hina-no-scrollbar mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setActivePlaylistId("all")}
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-medium transition ${
+                  activePlaylistId === "all"
+                    ? "bg-violet-500/35 text-white"
+                    : "bg-white/[0.05] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                }`}
+              >
+                All ({downloads.length})
+              </button>
+              {playlists.map((pl) => {
+                const isAct = activePlaylistId === pl.id;
+                const count = pl.files.filter((f) => downloads.some((d) => d.filename === f)).length;
+                return (
+                  <div
+                    key={pl.id}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full pl-2.5 pr-1.5 py-1 text-[10px] font-medium transition ${
+                      isAct
+                        ? "bg-violet-500/35 text-white"
+                        : "bg-white/[0.05] text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActivePlaylistId(pl.id)}
+                      className="whitespace-nowrap"
+                    >
+                      {pl.name} ({count})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deletePlaylist(pl.id)}
+                      title={`Delete playlist "${pl.name}" (keeps files on disk)`}
+                      className="rounded-full p-0.5 text-zinc-400 hover:bg-white/15 hover:text-rose-300"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
+              {creatingPlaylist ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    createPlaylist(newPlaylistName);
+                  }}
+                  className="flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5"
+                >
+                  <input
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    placeholder="Folder name..."
+                    autoFocus
+                    className="w-24 bg-transparent text-[10px] text-white placeholder:text-zinc-500 focus:outline-none"
+                  />
+                  <button type="submit" className="text-[10px] font-medium text-violet-300 hover:text-white">
+                    Add
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingPlaylist(false);
+                      setNewPlaylistName("");
+                    }}
+                    className="text-zinc-400 hover:text-white"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCreatingPlaylist(true)}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-dashed border-white/15 px-2.5 py-1 text-[10px] font-medium text-zinc-400 transition hover:border-violet-400/50 hover:text-white"
+                >
+                  <Plus className="h-3 w-3" /> Playlist
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Track list */}
@@ -416,7 +569,7 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
 
             {!loading && filtered.length === 0 && activeJobs.length === 0 && (
               <p className="py-10 text-center text-xs text-zinc-500">
-                {downloads.length === 0 ? "No saved songs or videos yet." : "No downloads match your search."}
+                {downloads.length === 0 ? "No saved songs or videos yet." : activePlaylist ? `No tracks in "${activePlaylist.name}" yet — click the folder icon on any track in All.` : "No downloads match your search."}
               </p>
             )}
 
@@ -426,7 +579,7 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
               return (
                 <div
                   key={item.filename}
-                  className={`group flex min-w-0 items-center gap-3 rounded-xl border px-3 py-2 transition ${
+                  className={`group flex flex-wrap min-w-0 items-center gap-x-2.5 gap-y-1 rounded-xl border px-3 py-2 transition ${
                     isCurrent
                       ? "border-violet-400/40 bg-violet-500/15"
                       : "border-transparent bg-white/[0.04] hover:border-white/10 hover:bg-white/[0.07]"
@@ -456,6 +609,18 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
                   </button>
                   <button
                     type="button"
+                    onClick={() => setAssigningFile((cur) => (cur === item.filename ? "" : item.filename))}
+                    title="Add or remove from playlists"
+                    className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg transition ${
+                      assigningFile === item.filename
+                        ? "bg-violet-500/25 text-violet-200"
+                        : "text-zinc-500 hover:bg-white/10 hover:text-zinc-200"
+                    }`}
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void removeTrack(item.filename)}
                     disabled={Boolean(removing)}
                     aria-label={`Remove ${title}`}
@@ -464,6 +629,41 @@ export function DownloadsLibraryModal({ open, onClose, onReopen, initialFilename
                   >
                     {removing === item.filename ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
                   </button>
+                  {assigningFile === item.filename && (
+                    <div className="w-full basis-full mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-white/[0.08] pt-2">
+                      {playlists.length === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAssigningFile("");
+                            setCreatingPlaylist(true);
+                          }}
+                          className="text-[10px] text-violet-300 hover:underline"
+                        >
+                          + Create your first playlist
+                        </button>
+                      ) : (
+                        playlists.map((pl) => {
+                          const included = pl.files.includes(item.filename);
+                          return (
+                            <button
+                              key={pl.id}
+                              type="button"
+                              onClick={() => toggleTrackInPlaylist(pl.id, item.filename)}
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-medium transition ${
+                                included
+                                  ? "bg-violet-500/35 text-violet-100"
+                                  : "bg-white/[0.06] text-zinc-400 hover:bg-white/10 hover:text-white"
+                              }`}
+                            >
+                              {included && <Check className="h-2.5 w-2.5" />}
+                              {pl.name}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}

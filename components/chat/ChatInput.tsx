@@ -226,7 +226,7 @@ export function ChatInput({
               type="button"
               onClick={() => onCrossModeContextChange(!allowCrossModeContext)}
               disabled={disabled}
-              title={allowCrossModeContext ? "Cross-mode lookup enabled for this message" : "Allow Hina to check other modes for this message"}
+              title={allowCrossModeContext ? "Cross-mode memory is ON (click to restrict to this mode only)" : "Cross-mode memory is OFF (this mode only — click to allow)"}
               aria-label="Toggle cross-mode context"
               aria-pressed={allowCrossModeContext}
               className={`mb-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
