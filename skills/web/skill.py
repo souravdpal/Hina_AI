@@ -35,6 +35,112 @@ def _validate_common(query: str, max_results: int, safesearch: str, timelimit: s
     return query.strip(), max_results, safesearch, timelimit
 
 
+import concurrent.futures as _cf
+import datetime as _dt
+import re as _re
+import time as _time
+import urllib.parse as _up
+import requests as _req
+from lxml import html as _lhtml
+
+_SEARCH_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_CACHE_TTL = 600.0  # 10 min in-memory cache (zero temp files on disk)
+_AUTH_DOMAINS = (
+    "wikipedia.org", "github.com", "stackoverflow.com", "developer.mozilla.org",
+    "python.org", "tiobe.com", "pypl.github.io", "reuters.com", "apnews.com",
+    "bbc.com", "bbc.co.uk", "arxiv.org", "npmjs.com", "pypi.org", "docs.",
+)
+_RECENCY_HINT = _re.compile(
+    r"\b(latest|current|today|now|recent|most|top|best|ranking|index|graph|stats|percentage|price|version|release|news|trend|202[0-9])\b",
+    _re.I,
+)
+_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"}
+
+def _canon_url(url: str) -> str:
+    try:
+        u = _up.urlsplit(url.strip())
+        q = [(k, v) for k, v in _up.parse_qsl(u.query) if not k.lower().startswith(("utm_", "ref", "fbclid", "gclid"))]
+        host = u.netloc.lower().removeprefix("www.")
+        return _up.urlunsplit((u.scheme.lower() or "https", host, u.path.rstrip("/"), _up.urlencode(q), ""))
+    except Exception:
+        return url.strip()
+
+def _domain_of(url: str) -> str:
+    try:
+        return _up.urlsplit(url).netloc.lower().removeprefix("www.")
+    except Exception:
+        return ""
+
+def _run_ddgs(q: str, region: str, safe: str, time_cap: str | None, limit: int, backend: str) -> list[dict]:
+    try:
+        with DDGS() as ddgs:
+            raw = list(ddgs.text(query=q, region=region, safesearch=safe, timelimit=time_cap, max_results=limit, backend=backend))
+        return [{"title": str(x.get("title", "")), "url": str(x.get("href", "")), "snippet": str(x.get("body", ""))} for x in raw if x.get("href")]
+    except Exception:
+        return []
+
+def _run_ddg_html(q: str, limit: int) -> list[dict]:
+    try:
+        r = _req.post("https://html.duckduckgo.com/html/", data={"q": q}, headers=_UA, timeout=6)
+        if r.status_code != 200:
+            return []
+        tree = _lhtml.fromstring(r.text)
+        out = []
+        for node in tree.cssselect(".result")[:limit]:
+            a = node.cssselect(".result__a")
+            if not a:
+                continue
+            href = a[0].get("href", "")
+            if "uddg=" in href:
+                href = _up.parse_qs(_up.urlsplit(href).query).get("uddg", [href])[0]
+            sn = node.cssselect(".result__snippet")
+            out.append({
+                "title": " ".join(a[0].text_content().split()),
+                "url": href,
+                "snippet": " ".join(sn[0].text_content().split()) if sn else "",
+            })
+        return out
+    except Exception:
+        return []
+
+def _run_wikipedia(q: str, limit: int = 3) -> list[dict]:
+    try:
+        r = _req.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={"action": "query", "list": "search", "srsearch": q, "format": "json", "srlimit": limit},
+            headers=_UA, timeout=5,
+        )
+        if r.status_code != 200:
+            return []
+        out = []
+        for it in r.json().get("query", {}).get("search", []):
+            title = it.get("title", "")
+            if not title:
+                continue
+            snip = _re.sub(r"<[^>]+>", "", it.get("snippet", ""))
+            url = f"https://en.wikipedia.org/wiki/{_up.quote(title.replace(' ', '_'))}"
+            out.append({"title": f"{title} — Wikipedia", "url": url, "snippet": " ".join(snip.split())})
+        return out
+    except Exception:
+        return []
+
+def _score_hit(item: dict, tokens: set[str], year: int) -> float:
+    text = f"{item['title']} {item['snippet']}".lower()
+    dom = _domain_of(item["url"])
+    score = sum(2.0 for t in tokens if t in text)
+    score += sum(1.0 for t in tokens if t in item["title"].lower())
+    if str(year) in text:
+        score += 3.5
+    elif str(year - 1) in text:
+        score += 1.5
+    elif _re.search(r"\b20(?:1[0-9]|2[0-3])\b", text) and _RECENCY_HINT.search(text):
+        score -= 2.0
+    if dom.endswith((".gov", ".edu")) or any(d in dom for d in _AUTH_DOMAINS):
+        score += 2.5
+    if len(item["snippet"]) < 30:
+        score -= 1.0
+    return score
+
 def search_text(
     query: str,
     max_results: int = 10,
@@ -43,29 +149,60 @@ def search_text(
     timelimit: str | None = None,
     backend: str = "all",
 ) -> dict:
-    """Search the web for text results (title, URL, and snippet)."""
+    """Parallel multi-engine web search with recency anchor, dedupe, authority ranking, and compact snippets."""
     try:
         clean_query, limit, safe, time_cap = _validate_common(query, max_results, safesearch, timelimit)
-        with DDGS() as ddgs:
-            raw = list(
-                ddgs.text(
-                    query=clean_query,
-                    region=region,
-                    safesearch=safe,
-                    timelimit=time_cap,
-                    max_results=limit,
-                    backend=backend,
-                )
-            )
-        results = [
-            {
-                "title": item.get("title", ""),
-                "url": item.get("href", ""),
-                "snippet": item.get("body", ""),
-            }
-            for item in raw
-        ]
-        return {"ok": True, "query": clean_query, "count": len(results), "results": results}
+        year = _dt.datetime.now().year
+        cache_key = f"{clean_query.lower()}|{region}|{time_cap or ''}|{limit}"
+        now = _time.monotonic()
+        # Evict expired cache entries automatically
+        for k in [k for k, (ts, _) in _SEARCH_CACHE.items() if now - ts > _CACHE_TTL]:
+            _SEARCH_CACHE.pop(k, None)
+        if cache_key in _SEARCH_CACHE:
+            cached = _SEARCH_CACHE[cache_key][1]
+            return {"ok": True, "query": clean_query, "count": len(cached), "cached": True, "results": cached}
+
+        queries = [clean_query]
+        if _RECENCY_HINT.search(clean_query) and not _re.search(r"\b202[0-9]\b", clean_query):
+            queries.append(f"{clean_query} {year}")
+
+        tasks = []
+        with _cf.ThreadPoolExecutor(max_workers=5) as ex:
+            tasks.append(ex.submit(_run_ddgs, clean_query, region, safe, time_cap, limit, backend))
+            tasks.append(ex.submit(_run_ddgs, queries[-1], region, safe, time_cap, limit, "lite"))
+            tasks.append(ex.submit(_run_ddg_html, queries[-1], limit))
+            tasks.append(ex.submit(_run_wikipedia, clean_query, 3))
+            if len(queries) > 1:
+                tasks.append(ex.submit(_run_ddgs, queries[1], region, safe, time_cap, limit, "html"))
+            gathered = []
+            for fut in _cf.as_completed(tasks, timeout=9):
+                try:
+                    gathered.extend(fut.result())
+                except Exception:
+                    pass
+
+        # Canonical dedupe + score + token-lean snippet trim
+        seen: set[str] = set()
+        deduped: list[dict] = []
+        for it in gathered:
+            url = it.get("url", "").strip()
+            title = " ".join(str(it.get("title", "")).split())
+            if not url or not title or not url.startswith(("http://", "https://")):
+                continue
+            cu = _canon_url(url)
+            if cu in seen:
+                continue
+            seen.add(cu)
+            snip = " ".join(str(it.get("snippet", "")).split())
+            if len(snip) > 260:
+                snip = snip[:257].rstrip() + "…"
+            deduped.append({"title": title, "url": url, "domain": _domain_of(url), "snippet": snip})
+
+        tokens = {t for t in _re.findall(r"[a-z0-9]{3,}", clean_query.lower())}
+        ranked = sorted(deduped, key=lambda x: _score_hit(x, tokens, year), reverse=True)[:limit]
+        if ranked:
+            _SEARCH_CACHE[cache_key] = (now, ranked)
+        return {"ok": True, "query": clean_query, "count": len(ranked), "results": ranked}
     except Exception as error:
         return {"ok": False, "error": str(error)}
 

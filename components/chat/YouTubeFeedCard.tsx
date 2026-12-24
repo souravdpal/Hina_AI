@@ -543,7 +543,7 @@ export function YouTubeFeedCard({
         <div className="space-y-4 p-3">
           {playLoadingId && !playerArtifact && (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-white/65">
-              <Loader2 className="h-5 w-5 animate-spin text-violet-400" /> Preparing Hina Player...
+              <Loader2 className="h-5 w-5 animate-spin text-violet-400" /> Preparing Dione Player...
             </div>
           )}
           {playError && (

@@ -51,6 +51,11 @@ function TrackListCard({ tracks: init, busy }: { tracks: SkillGuiArtifact[]; onS
     const timer = setTimeout(() => ctrl.abort(), ms);
     const items: Record<string, unknown>[] = [];
     const walk = (v: unknown) => {
+      if (typeof v === "string") {
+        const t = v.trim();
+        if (t.startsWith("{") || t.startsWith("[")) { try { walk(JSON.parse(t)); } catch {} }
+        return;
+      }
       if (!v || typeof v !== "object") return;
       if (Array.isArray(v)) { v.forEach(walk); return; }
       const r = v as Record<string, unknown>;

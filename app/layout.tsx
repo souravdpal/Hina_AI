@@ -13,7 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Hina AI — Chat",
+  icons: { icon: [{ url: "/hina-avatar.svg?v=10", type: "image/svg+xml" }], apple: "/hina-icon.png?v=10" },
+  title: "Dione — Chat",
   description: "Modern responsive AI chat interface with LaTeX, rich formatting, and dark/light modes.",
 };
 

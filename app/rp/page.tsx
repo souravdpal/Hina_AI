@@ -87,7 +87,7 @@ export default function RpPage() {
         <div className="flex items-center gap-3">
           <Link href="/" aria-label="Back to chat" className="rounded-xl border border-white/10 p-2.5 text-zinc-300 hover:bg-white/5"><ArrowLeft className="h-4 w-4" /></Link>
           <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-fuchsia-500 to-rose-500"><Sparkles className="h-5 w-5" /></div>
-          <div><p className="text-xs font-medium uppercase tracking-[.2em] text-fuchsia-300">Hina roleplay</p><h1 className="text-xl font-semibold">Your characters</h1></div>
+          <div><p className="text-xs font-medium uppercase tracking-[.2em] text-fuchsia-300">Dione roleplay</p><h1 className="text-xl font-semibold">Your characters</h1></div>
         </div>
         <div className="flex gap-2">
           <button type="button" onClick={() => { setShowSettings(true); setShowCreator(false); setError(""); }} className="inline-flex items-center gap-2 rounded-xl border border-white/10 px-3.5 py-2.5 text-sm text-zinc-200 hover:bg-white/5"><Settings2 className="h-4 w-4" /> RP settings</button>
@@ -130,7 +130,7 @@ export default function RpPage() {
           <label className="block text-sm">RP API base URL<input required type="url" value={settings.rpCompletionUrl} onChange={(e) => setSettings({ ...settings, rpCompletionUrl: e.target.value })} placeholder="https://api.openai.com/v1/chat/completions" className="mt-1.5 w-full rounded-xl border border-white/10 bg-black/20 px-3.5 py-3 text-sm outline-none focus:border-fuchsia-400/60" /></label>
           <label className="block text-sm">RP API key<input type="password" autoComplete="new-password" value={settings.rpApiKey} onChange={(e) => setSettings({ ...settings, rpApiKey: e.target.value })} placeholder="Enter key for RP provider" className="mt-1.5 w-full rounded-xl border border-white/10 bg-black/20 px-3.5 py-3 text-sm outline-none focus:border-fuchsia-400/60" /></label>
           <label className="block text-sm">Model<input required value={settings.rpModel} onChange={(e) => setSettings({ ...settings, rpModel: e.target.value })} placeholder="gpt-4o-mini" className="mt-1.5 w-full rounded-xl border border-white/10 bg-black/20 px-3.5 py-3 text-sm outline-none focus:border-fuchsia-400/60" /></label>
-          <p className="text-xs leading-5 text-zinc-500">RP has its own provider credentials. Other Hina chats keep using the main Settings connection.</p>
+          <p className="text-xs leading-5 text-zinc-500">RP has its own provider credentials. Other Dione chats keep using the main Settings connection.</p>
           {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
           <div className="flex justify-end gap-2 border-t border-white/10 pt-4"><button type="button" onClick={() => setShowSettings(false)} className="rounded-xl px-4 py-2.5 text-sm text-zinc-300 hover:bg-white/5">Cancel</button><button disabled={saving} className="inline-flex items-center gap-2 rounded-xl bg-fuchsia-500 px-4 py-2.5 text-sm font-semibold disabled:opacity-50">{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}{saving ? "Saving…" : "Save RP settings"}</button></div>
         </form>}

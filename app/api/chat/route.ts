@@ -35,7 +35,7 @@ function publicChatError(error: unknown) {
     return "The model gateway has no upstream provider key configured for this model. Add a provider key in its Keys settings, or choose a model supported by a configured provider.";
   }
   if (/API Error 429|rate[_ -]limit|too many requests/i.test(detail)) {
-    return "The model provider is still rate limiting this request after Hina's cooldown retries. Your message is saved; use Regenerate to retry later.";
+    return "The model provider is still rate limiting this request after Dione's cooldown retries. Your message is saved; use Regenerate to retry later.";
   }
   if (/timeout|timed out|upstream_failed|routed attempt|provider.*unavailable/i.test(detail)) {
     return "The model provider is temporarily unavailable or timed out. Your message is saved; use Regenerate to retry.";
@@ -279,13 +279,13 @@ export async function POST(request: Request) {
     const encoder = new TextEncoder();
     let cancelled = false;
     const generationController = new AbortController();
-    const pausedMessage = "Hina paused before confirming this task was complete. Your workspace and command logs are saved. Choose Continue to resume from the current files.";
+    const pausedMessage = "Dione paused before confirming this task was complete. Your workspace and command logs are saved. Choose Continue to resume from the current files.";
     const recordInterrupted = (detail: string) => {
       try {
         setAgentTaskState(user.id, conversationId, "interrupted", detail.slice(0, 500));
         const messages = getConversationMessages(user.id, conversationId);
         const latest = messages[messages.length - 1];
-        if (latest?.role !== "assistant" || !latest.content.startsWith("Hina paused before confirming")) {
+        if (latest?.role !== "assistant" || !latest.content.startsWith("Dione paused before confirming")) {
           appendConversationMessage({ userId: user.id, sessionId: conversationId, role: "assistant", content: pausedMessage, title, mode });
         }
       } catch { /* A request can stop before its first user message is saved. */ }
@@ -299,14 +299,14 @@ export async function POST(request: Request) {
           try {
             const current = getAgentTaskState(user.id, conversationId);
             if (current && (current.status === "running" || current.status === "working")) {
-              setAgentTaskState(user.id, conversationId, current.status, current.detail ?? "Hina is working");
+              setAgentTaskState(user.id, conversationId, current.status, current.detail ?? "Dione is working");
             }
           } catch { /* A transient database issue should not stop the response stream. */ }
         }, 15_000);
         heartbeat.unref?.();
         const send = (event: unknown) => {
           if (event && typeof event === "object" && "type" in event && event.type === "tool_start") {
-            try { setAgentTaskState(user.id, conversationId, "working", "Hina is using tools"); } catch { /* The user message may not be stored yet. */ }
+            try { setAgentTaskState(user.id, conversationId, "working", "Dione is using tools"); } catch { /* The user message may not be stored yet. */ }
           }
           if (event && typeof event === "object" && "type" in event && event.type === "skill_artifact" && "artifact" in event) {
             const artifact = event.artifact as Record<string, unknown>;
@@ -328,8 +328,8 @@ export async function POST(request: Request) {
           .then((response) => {
             const taskState = getAgentTaskState(user.id, conversationId);
             if (taskState?.status === "working") {
-              setAgentTaskState(user.id, conversationId, "interrupted", "Hina returned without marking the tool task complete.");
-              send({ type: "task_state", status: "interrupted", detail: "Hina returned without marking the tool task complete." });
+              setAgentTaskState(user.id, conversationId, "interrupted", "Dione returned without marking the tool task complete.");
+              send({ type: "task_state", status: "interrupted", detail: "Dione returned without marking the tool task complete." });
             } else if (taskState?.status !== "completed") {
               setAgentTaskState(user.id, conversationId, "completed", "Response finished.");
               send({ type: "task_state", status: "completed", detail: "Response finished." });
@@ -351,7 +351,7 @@ export async function POST(request: Request) {
       },
       cancel() {
         cancelled = true;
-        recordInterrupted("The response stream was stopped before Hina marked the task complete.");
+        recordInterrupted("The response stream was stopped before Dione marked the task complete.");
         generationController.abort(new Error("The client stopped generation."));
         request.signal.removeEventListener("abort", abortGeneration);
       },

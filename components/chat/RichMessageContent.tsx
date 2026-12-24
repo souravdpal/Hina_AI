@@ -517,7 +517,7 @@ function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: 
         <ProtectedImage
           key={`${keyPrefix}-linked-imgref-${k++}`}
           src={match[11]}
-          alt={match[10] || "Image in Hina's response"}
+          alt={match[10] || "Image in Dione's response"}
           recoveryQuery={imageSubject}
           className={imageClassName ?? "my-2 inline-block max-h-[420px] w-auto max-w-full rounded-2xl border border-zinc-200 object-contain align-middle shadow-sm dark:border-zinc-800"}
           fallbackClassName={imageClassName ? "h-full w-full" : "my-2 inline-flex h-40 w-56 rounded-2xl"}
@@ -554,7 +554,7 @@ function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: 
         <ProtectedImage
           key={`${keyPrefix}-imgref-${k++}`}
           src={match[6]}
-          alt={match[5] || "Image in Hina's response"}
+          alt={match[5] || "Image in Dione's response"}
           recoveryQuery={imageSubject}
           className={imageClassName ?? "my-2 inline-block max-h-[420px] w-auto max-w-full rounded-2xl border border-zinc-200 object-contain align-middle shadow-sm dark:border-zinc-800"}
           fallbackClassName={imageClassName ? "h-full w-full" : "my-2 inline-flex h-40 w-56 rounded-2xl"}
@@ -587,7 +587,7 @@ function renderTextFormatting(text: string, keyPrefix: string, imageClassName?: 
           lastIndex = idx + match[0].length;
           continue;
         }
-        out.push(<React.Fragment key={`${keyPrefix}-bareimage-${k++}`}><ProtectedImage src={cleanUrl} alt="Image in Hina's response" recoveryQuery={imageSubject} className={imageClassName ?? "my-2 inline-block max-h-[420px] w-auto max-w-full rounded-2xl border border-zinc-200 object-contain align-middle shadow-sm dark:border-zinc-800"} fallbackClassName={imageClassName ? "h-full w-full" : "my-2 inline-flex h-40 w-56 rounded-2xl"} inline />{trailing}</React.Fragment>);
+        out.push(<React.Fragment key={`${keyPrefix}-bareimage-${k++}`}><ProtectedImage src={cleanUrl} alt="Image in Dione's response" recoveryQuery={imageSubject} className={imageClassName ?? "my-2 inline-block max-h-[420px] w-auto max-w-full rounded-2xl border border-zinc-200 object-contain align-middle shadow-sm dark:border-zinc-800"} fallbackClassName={imageClassName ? "h-full w-full" : "my-2 inline-flex h-40 w-56 rounded-2xl"} inline />{trailing}</React.Fragment>);
       } else out.push(
         <React.Fragment key={`${keyPrefix}-url-${k++}`}>
           <a

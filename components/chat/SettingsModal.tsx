@@ -1,5 +1,6 @@
 "use client";
 import { FontSettingsPanel } from "./FontSettingsPanel";
+import { GithubSettingsPanel } from "./GithubSettingsPanel";
 
 import React, { useEffect, useState } from "react";
 import {
@@ -348,7 +349,7 @@ export function SettingsModal({
               <Cpu className="h-4 w-4 text-amber-500" /> Decision model (optional)
             </div>
             <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-              Optional fast OpenAI-compatible router model that decides which tools, visuals, charts, and shell capabilities Hina should use on each turn—no hardcoded triggers. Leave blank to let the main model choose tools directly.
+              Optional fast OpenAI-compatible router model that decides which tools, visuals, charts, and shell capabilities Dione should use on each turn—no hardcoded triggers. Leave blank to let the main model choose tools directly.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Decision endpoint
@@ -397,11 +398,11 @@ export function SettingsModal({
             <label className="block space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Read-only host folders (one absolute path per line)
               <textarea rows={3} value={draft.hostReadonlyPaths.join("\n")} onChange={(e) => setDraft((p) => ({ ...p, hostReadonlyPaths: e.target.value.split("\n").map((line) => line.trim()).filter(Boolean) }))} placeholder="/home/you/Documents/project" className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-900" />
             </label>
-            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300"><input type="checkbox" checked={draft.autoVerifyCode} onChange={(e) => setDraft((p) => ({ ...p, autoVerifyCode: e.target.checked }))} /> Ask Hina to verify generated code before exporting</label>
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300"><input type="checkbox" checked={draft.autoVerifyCode} onChange={(e) => setDraft((p) => ({ ...p, autoVerifyCode: e.target.checked }))} /> Ask Dione to verify generated code before exporting</label>
             <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">Permission prompts
               <select value={draft.permissionMode} onChange={(e) => setDraft((p) => ({ ...p, permissionMode: e.target.value as ChatSettings["permissionMode"] }))} className="rounded-lg border border-zinc-200 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-900"><option value="ask">Ask</option><option value="allow">Allow configured actions</option></select>
             </label>
-            <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">Add an absolute folder path here and save. When a task needs it, approve Hina’s read request; the folder appears inside her sandbox as <code>/host/path-1</code>, <code>/host/path-2</code>, and so on. Hina can read those folders but cannot change them. To edit a file, she copies it into this chat’s workspace first, then gives you the finished copy.</p>
+            <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">Add an absolute folder path here and save. When a task needs it, approve Dione’s read request; the folder appears inside her sandbox as <code>/host/path-1</code>, <code>/host/path-2</code>, and so on. Dione can read those folders but cannot change them. To edit a file, she copies it into this chat’s workspace first, then gives you the finished copy.</p>
           </section>
 
           <section className="space-y-4 rounded-xl border border-violet-200/80 dark:border-violet-500/20 bg-violet-50/50 dark:bg-violet-950/10 p-4">
@@ -416,7 +417,7 @@ export function SettingsModal({
                   <option value="freellm">FreeLLM / compatible API</option><option value="kokoro">Local Kokoro ONNX</option><option value="browser">Device voice (free)</option>
                 </select>
               </label>
-              <label className="space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Hina voice
+              <label className="space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Dione voice
                 <input value={draft.speechVoice} onChange={(e) => setDraft((p) => ({ ...p, speechVoice: e.target.value }))} placeholder={draft.speechProvider === "kokoro" ? "af_heart" : "nova"} className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm" />
               </label>
             </div>
@@ -454,7 +455,7 @@ export function SettingsModal({
             <label className="block space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Transcription API key
               <input type="password" autoComplete="off" value={draft.transcriptionApiKey} onChange={(e) => setDraft((p) => ({ ...p, transcriptionApiKey: e.target.value }))} placeholder="Can reuse your speech provider key" className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-sm font-mono" />
             </label>
-            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300"><input type="checkbox" checked={draft.autoSpeak} onChange={(e) => setDraft((p) => ({ ...p, autoSpeak: e.target.checked }))} className="accent-violet-600" />Read Hina’s new chat replies aloud</label>
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300"><input type="checkbox" checked={draft.autoSpeak} onChange={(e) => setDraft((p) => ({ ...p, autoSpeak: e.target.checked }))} className="accent-violet-600" />Read Dione’s new chat replies aloud</label>
             <label className="block space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">Voice storage folder
               <div className="flex items-center gap-2"><span className="shrink-0 rounded-lg border border-zinc-200 bg-zinc-100 px-2.5 py-2 text-xs text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800">data/</span><input value={draft.voiceStorePath} onChange={(e) => setDraft((p) => ({ ...p, voiceStorePath: e.target.value }))} placeholder="voices" className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-mono dark:border-zinc-700 dark:bg-zinc-900" /></div>
               <span className="block text-[11px] font-normal text-zinc-500 dark:text-zinc-400">Generated MP3s and text-to-voice mappings are reused here. Enter a folder relative to data/; default is data/voices.</span>
@@ -466,7 +467,7 @@ export function SettingsModal({
               <Settings className="h-4 w-4 text-sky-500" /> Local video player
             </div>
             <p className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-              Choose where Hina temporarily caches video streams. Set this once; the player uses it automatically and removes a video’s cache when playback is closed.
+              Choose where Dione temporarily caches video streams. Set this once; the player uses it automatically and removes a video’s cache when playback is closed.
             </p>
             <label htmlFor="settings-player-storage-path" className="block space-y-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-300">
               Absolute cache folder
@@ -522,7 +523,7 @@ export function SettingsModal({
                   {[3, 5, 6, 8, 10].map((count) => <option key={count} value={count}>{count}</option>)}
                 </select>
               </label>
-              <p className="self-end text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">Hina Vision automatically uses Wikimedia Commons, DDG, plus Bing, Google, Unsplash, or Pexels when configured via environment variables.</p>
+              <p className="self-end text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">Dione Vision automatically uses Wikimedia Commons, DDG, plus Bing, Google, Unsplash, or Pexels when configured via environment variables.</p>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button
@@ -637,10 +638,10 @@ export function SettingsModal({
                 htmlFor="settings-persona-prompt"
                 className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                Hina Persona
+                Dione Persona
               </label>
               <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                Define Hina’s identity and voice here. This is saved with your account settings, not loaded from a repository file.
+                Define Dione’s identity and voice here. This is saved with your account settings, not loaded from a repository file.
               </p>
               <textarea
                 id="settings-persona-prompt"
@@ -650,7 +651,7 @@ export function SettingsModal({
                 onChange={(e) =>
                   setDraft((prev) => ({ ...prev, personaPrompt: e.target.value }))
                 }
-                placeholder="Describe Hina’s identity, values, style, and boundaries..."
+                placeholder="Describe Dione’s identity, values, style, and boundaries..."
                 className="w-full resize-y rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-2 text-xs leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none"
               />
               <div className="text-right text-[10px] text-zinc-400 dark:text-zinc-500">
@@ -702,6 +703,7 @@ export function SettingsModal({
             </div>
           </div>
           <FontSettingsPanel />
+          <GithubSettingsPanel />
           </fieldset>
         </form>
       </div>

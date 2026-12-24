@@ -180,7 +180,7 @@ export function ChatInput({
           }}
           aria-label="Choose files to attach"
         />
-        {slashQuery !== undefined && <div role="listbox" aria-label="Hina commands and skills" className="absolute z-30 mb-2 max-h-72 w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-700 dark:bg-zinc-900" style={{ bottom: "calc(100% - .5rem)" }}>
+        {slashQuery !== undefined && <div role="listbox" aria-label="Dione commands and skills" className="absolute z-30 mb-2 max-h-72 w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-2 shadow-xl dark:border-zinc-700 dark:bg-zinc-900" style={{ bottom: "calc(100% - .5rem)" }}>
           <div className="flex items-center gap-2 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400"><Command className="h-3 w-3" />Commands & skills</div>
           {filteredCommands.length ? filteredCommands.map((command) => <button key={`${command.category}-${command.id}`} type="button" role="option" aria-selected="false" onClick={() => { onChange(command.value); textareaRef.current?.focus(); }} className="flex w-full items-start gap-2 rounded-xl px-2.5 py-2 text-left transition hover:bg-zinc-100 dark:hover:bg-zinc-800">
             <span className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-lg ${command.category === "skill" ? "bg-violet-500/10 text-violet-500" : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"}`}><span className="text-xs">{command.category === "skill" ? "✦" : "/"}</span></span>
@@ -216,7 +216,7 @@ export function ChatInput({
               disabled={disabled}
               onChange={(e) => onChange(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={placeholder ?? `Ask Hina (${modeInfo.label})…`}
+              placeholder={placeholder ?? `Ask Dione (${modeInfo.label})…`}
               aria-label="Message input"
               maxLength={4000}
               className="max-h-44 min-h-9 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[15px] leading-6 text-zinc-900 outline-none placeholder:text-zinc-400 disabled:cursor-not-allowed dark:text-[#e3e3e3] dark:placeholder:text-zinc-500 chat-scroll"

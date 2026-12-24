@@ -223,8 +223,7 @@
 
 /* Virtualize off-screen chat messages natively in the browser */
 .hina-msg-contain {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 220px;
+  content-visibility: visible;
 }
 
 /* ==========================================================================

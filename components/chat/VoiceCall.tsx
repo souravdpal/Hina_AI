@@ -57,7 +57,7 @@ export function VoiceCall() {
     setTranscript(query);
     setBusy(true);
     busyRef.current = true;
-    setStatus("Hina is thinking…");
+    setStatus("Dione is thinking…");
     setActivity("");
     setApprovalNeeded("");
     setError("");
@@ -74,13 +74,13 @@ export function VoiceCall() {
           setActivity(event.message);
         } else if (event.type === "permission_request") {
           setApprovalNeeded(event.title);
-          setActivity("Hina needs your approval in the chat workspace.");
+          setActivity("Dione needs your approval in the chat workspace.");
         } else if (event.type === "task_state" && event.detail) {
           setActivity(event.detail);
         }
       }, "This is a voice interaction, but handle it as a full agentic task: use the relevant tools and multi-step workflows, preserve task progress, and complete authorized actions. Keep spoken replies concise. If an interactive artifact or approval is needed, create it through the normal tools and tell the user they can review it in the chat workspace.");
       setReply(answer);
-      setStatus("Hina is speaking…");
+      setStatus("Dione is speaking…");
       await speakText(answer, settings);
       setStatus(activeRef.current ? "Listening…" : "Ready when you are");
     } catch (cause) {
@@ -200,25 +200,25 @@ export function VoiceCall() {
   return <main className="flex min-h-dvh flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
     <header className="flex h-14 items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-4 sm:px-8">
       <Link href="/" className="inline-flex items-center gap-2 text-sm text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"><ArrowLeft className="h-4 w-4" />Back to chat</Link>
-      <div className="flex items-center gap-2"><AudioLines className="h-4 w-4 text-violet-500"/><span className="text-sm font-semibold">Hina voice call</span></div>
+      <div className="flex items-center gap-2"><AudioLines className="h-4 w-4 text-violet-500"/><span className="text-sm font-semibold">Dione voice call</span></div>
       <Link href="/?settings=voice" title="Voice settings" className="rounded-lg p-2 text-zinc-500 hover:bg-zinc-200 dark:hover:bg-zinc-800"><Settings2 className="h-4 w-4" /></Link>
     </header>
     <section className="mx-auto flex w-full max-w-3xl flex-1 flex-col items-center justify-center gap-8 px-5 py-10 text-center">
       <div className={`flex h-36 w-36 items-center justify-center rounded-full border border-violet-200 bg-violet-100 text-violet-700 shadow-lg shadow-violet-500/10 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-300 ${busy ? "animate-pulse" : active ? "ring-8 ring-violet-500/10" : ""}`}><AudioLines className="h-14 w-14" /></div>
-      <div><h1 className="text-2xl font-semibold">Talk with Hina</h1><p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{status}</p></div>
+      <div><h1 className="text-2xl font-semibold">Talk with Dione</h1><p className="mt-2 text-sm text-zinc-500 dark:text-zinc-400">{status}</p></div>
       <div className="flex items-center gap-3">
         <button onClick={() => void handleMic()} disabled={busy && !recordingFallback} title={recordingFallback ? "Stop and transcribe" : active ? "Stop listening" : "Start voice call"} className="flex h-14 w-14 items-center justify-center rounded-full bg-violet-600 text-white shadow-lg shadow-violet-600/20 hover:bg-violet-500 disabled:opacity-50">{busy && !recordingFallback ? <Loader2 className="h-6 w-6 animate-spin" /> : recordingFallback || active ? <Mic className="h-6 w-6" /> : <Phone className="h-6 w-6" />}</button>
         {active && <button onClick={() => void startCall()} title="End call" className="flex h-12 w-12 items-center justify-center rounded-full bg-rose-600 text-white hover:bg-rose-500"><PhoneOff className="h-5 w-5" /></button>}
         {settings.speechProvider === "browser" && <span className="flex h-12 w-12 items-center justify-center rounded-full border border-zinc-200 text-zinc-500 dark:border-zinc-700"><Volume2 className="h-5 w-5" /></span>}
       </div>
-      <p className="max-w-md text-xs text-zinc-400">{recordingFallback ? "Tap the microphone again to finish recording and send it for transcription." : "Microphone access is only used while a call is active. Speak naturally; Hina can use her agentic tools and reply aloud."}</p>
+      <p className="max-w-md text-xs text-zinc-400">{recordingFallback ? "Tap the microphone again to finish recording and send it for transcription." : "Microphone access is only used while a call is active. Speak naturally; Dione can use her agentic tools and reply aloud."}</p>
       {activity && <p aria-live="polite" className="max-w-lg text-xs text-violet-600 dark:text-violet-300">{activity}</p>}
       {approvalNeeded && <div role="status" className="max-w-lg rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-200">
         {approvalNeeded} <Link href={`/?conversation=${encodeURIComponent(conversationId.current)}`} className="ml-1 font-semibold underline underline-offset-2">Open the chat workspace to review</Link>.
       </div>}
       {(transcript || reply) && <div className="w-full space-y-3 text-left">
         {transcript && <div className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-400">You</div><p className="whitespace-pre-wrap text-sm">{transcript}</p></div>}
-        {reply && <div className="rounded-2xl border border-violet-200 bg-violet-50/60 p-4 dark:border-violet-500/20 dark:bg-violet-950/20"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-violet-500">Hina</div><p className="whitespace-pre-wrap text-sm">{reply}</p></div>}
+        {reply && <div className="rounded-2xl border border-violet-200 bg-violet-50/60 p-4 dark:border-violet-500/20 dark:bg-violet-950/20"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-violet-500">Dione</div><p className="whitespace-pre-wrap text-sm">{reply}</p></div>}
         {reply && <Link href={`/?conversation=${encodeURIComponent(conversationId.current)}`} className="inline-flex text-xs font-medium text-violet-600 underline underline-offset-2 dark:text-violet-300">View this task and its interactive results in chat</Link>}
       </div>}
       {error && <div role="alert" className="max-w-lg rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/20 dark:text-rose-300">{error}</div>}

@@ -164,6 +164,67 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
   const [reopening, setReopening] = useState(false);
   const [savedResumeTime, setSavedResumeTime] = useState(initialResume);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{ dx: number; dy: number; sx: number; sy: number } | null>(null);
+  const draggedRef = useRef(false);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+
+  const startMiniDrag = (e: React.PointerEvent) => {
+    const rect = frameRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    draggedRef.current = false;
+    dragRef.current = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, sx: e.clientX, sy: e.clientY };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+  const moveMiniDrag = (e: React.PointerEvent) => {
+    if (!dragRef.current) return;
+    if (Math.hypot(e.clientX - dragRef.current.sx, e.clientY - dragRef.current.sy) > 4) draggedRef.current = true;
+    const x = Math.min(Math.max(8, e.clientX - dragRef.current.dx), window.innerWidth - 340);
+    const y = Math.min(Math.max(8, e.clientY - dragRef.current.dy), window.innerHeight - 210);
+    setMiniPos({ x, y });
+  };
+  const endMiniDrag = () => { dragRef.current = null; };
+  const [recsOpen, setRecsOpen] = useState(false);
+  const [recsBusy, setRecsBusy] = useState(false);
+  const [recs, setRecs] = useState<Array<{ label: string; description: string; url: string }>>([]);
+
+  const loadUpNext = async () => {
+    setRecsOpen((v) => !v);
+    if (recs.length > 0 || recsBusy || !streamTitle) return;
+    setRecsBusy(true);
+    try {
+      const res = await fetch("/api/skills/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ skillId: "music-videos", functionName: "quick_search", arguments: { query: streamTitle.replace(/\s*[(\[](?:official|lyrics?|audio|video|hd|4k|mv|slowed|reverb|visualizer)[^)\]]*[)\]]/gi, "").replace(/\s*\|.*$/, "").trim().slice(0, 60) || streamTitle, limit: 8 } }),
+      });
+      const txt = await res.text();
+      const out: Array<{ label: string; description: string; url: string }> = [];
+      const seen = new Set<string>();
+      const walk = (v: unknown) => {
+        if (typeof v === "string") {
+        const t = v.trim();
+        if (t.startsWith("{") || t.startsWith("[")) { try { walk(JSON.parse(t)); } catch {} }
+        return;
+      }
+      if (!v || typeof v !== "object") return;
+        if (Array.isArray(v)) { v.forEach(walk); return; }
+        const r = v as Record<string, unknown>;
+        const url = String(r.url || "");
+        const label = String(r.label || "").trim();
+        if (r.kind === "link" && url && label && !seen.has(url)) {
+          seen.add(url);
+          out.push({ label, description: String(r.description || ""), url });
+        }
+        Object.values(r).forEach(walk);
+      };
+      txt.split("\n").forEach((ln) => {
+        const pay = ln.trim().replace(/^data:\s*/, "");
+        if (pay.startsWith("{") || pay.startsWith("[")) try { walk(JSON.parse(pay)); } catch {}
+      });
+      setRecs(out);
+    } finally { setRecsBusy(false); }
+  };
   const [controlsVisible, setControlsVisible] = useState(true);
   const [hlsSource, setHlsSource] = useState("");
   const [fallbackSource, setFallbackSource] = useState("");
@@ -199,6 +260,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
   const [downloadError, setDownloadError] = useState("");
   const [playerMode, setPlayerMode] = useState<"video" | "music">("video");
   const [isInView, setIsInView] = useState(true);
+  const isMiniVideo = !isInView && !isFullscreen && !closed && !needsReopen && playerMode === "video" && ready;
 
   const currentVideoId = useMemo(() => (sourceUrl ? extractYouTubeVideoId(sourceUrl) : ""), [sourceUrl]);
   const currentThumbnail = currentVideoId ? `https://i.ytimg.com/vi/${currentVideoId}/mqdefault.jpg` : undefined;
@@ -349,9 +411,9 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
     return () => clearInterval(timer);
   }, [sourceUrl, downloadJobId, refreshDownloads]);
 
-  // Track whether the inline player is visible in the viewport.
+  // Track whether the stationary player slot is visible in the viewport.
   useEffect(() => {
-    const el = frameRef.current;
+    const el = anchorRef.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -365,11 +427,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
   }, [closed, needsReopen]);
 
   // In Video mode, auto-pause if the user scrolls away or leaves the browser tab.
-  useEffect(() => {
-    if (playerMode === "video" && !isInView && playing) {
-      videoRef.current?.pause();
-    }
-  }, [playerMode, isInView, playing]);
+  // Auto-pause removed so floating draggable mini-video keeps playing while scrolling.
 
   useEffect(() => {
     const onVisibility = () => {
@@ -1082,6 +1140,13 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
 
   return (
     <>
+
+    <div ref={anchorRef} className="col-span-full relative mx-auto aspect-video w-full max-w-2xl">
+      {isMiniVideo && (
+        <div className="flex h-full w-full items-center justify-center rounded-2xl border border-dashed border-white/15 bg-black/30 text-xs text-zinc-400">
+          Playing in floating mini-player · scroll up or click ⤢
+        </div>
+      )}
     <section
       ref={frameRef}
       tabIndex={0}
@@ -1097,13 +1162,43 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
           frameRef.current?.focus({ preventScroll: true });
         }
       }}
+      style={isMiniVideo ? (miniPos ? { position: "fixed", left: miniPos.x, top: miniPos.y, right: "auto", bottom: "auto", zIndex: 9990 } : { position: "fixed", right: 20, bottom: 72, zIndex: 9990 }) : undefined}
       className={`col-span-full overflow-hidden bg-black text-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/70 ${
         isFullscreen
           ? `fixed inset-0 z-[9999] h-[100dvh] w-[100vw] max-w-none rounded-none border-0 shadow-none ${shouldShowControls ? "" : "cursor-none"}`
-          : "relative mx-auto aspect-video w-full max-w-2xl rounded-2xl border border-zinc-700/80 shadow-xl"
+          : isMiniVideo
+            ? `fixed z-[9990] aspect-video w-[min(92vw,340px)] rounded-2xl border border-white/20 shadow-2xl ${miniPos ? "" : "bottom-5 right-5"}`
+            : "relative mx-auto aspect-video w-full max-w-2xl rounded-2xl border border-zinc-700/80 shadow-xl"
       }`}
       aria-label={`Local video player: ${streamTitle}`}
     >
+      {isMiniVideo && (
+        <div onPointerDown={(e) => e.stopPropagation()} className="absolute inset-x-0 bottom-0 z-30 flex items-center gap-2 bg-gradient-to-t from-black/85 to-transparent px-2.5 pb-1.5 pt-4">
+          <button type="button" onClick={() => { void togglePlayback(); }} className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white/15 text-white hover:bg-white/25">
+            {playing ? <Pause className="h-3 w-3 fill-current" /> : <Play className="ml-0.5 h-3 w-3 fill-current" />}
+          </button>
+          <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/25">
+            <div className="h-full bg-violet-400" style={{ width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%` }} />
+          </div>
+          <span className="shrink-0 text-[10px] tabular-nums text-white/80">{`${Math.floor(currentTime / 60)}:${String(Math.floor(currentTime % 60)).padStart(2, "0")}`}</span>
+        </div>
+      )}
+      {isMiniVideo && (
+        <div
+          onPointerDown={startMiniDrag}
+          onPointerMove={moveMiniDrag}
+          onPointerUp={endMiniDrag}
+          onPointerCancel={endMiniDrag}
+          className="absolute inset-x-0 top-0 z-30 flex cursor-grab items-center justify-between gap-2 bg-gradient-to-b from-black/85 to-transparent px-2.5 py-1.5 active:cursor-grabbing"
+        >
+          <span className="truncate text-[11px] font-medium text-white/95">⋮⋮ {streamTitle}</span>
+          <div className="flex shrink-0 items-center gap-1" onPointerDown={(e) => e.stopPropagation()}>
+            <button type="button" onClick={() => setPlayerMode("music")} title="Switch to Music disc" className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-white/25">♪</button>
+            <button type="button" onClick={() => { setMiniPos(null); frameRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }} title="Back to player" className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-white/25">⤢</button>
+            <button type="button" onClick={() => { videoRef.current?.pause(); }} title="Pause" className="rounded-md bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-rose-500/40">×</button>
+          </div>
+        </div>
+      )}
       <video
         ref={videoRef}
         src={fallbackSource || undefined}
@@ -1111,7 +1206,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
         playsInline
         loop={loop}
         className="h-full w-full bg-black object-contain"
-        onClick={() => { void togglePlayback(); }}
+        onClick={() => { if (draggedRef.current) { draggedRef.current = false; return; } void togglePlayback(); }}
         onLoadedMetadata={(event) => {
           const vid = event.currentTarget;
           if (pendingSeekRef.current > 1 && fallbackSource) {
@@ -1300,8 +1395,37 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
         />
       )}
 
+      {recsOpen && (
+        <div
+          className={`absolute right-3 top-14 z-40 flex max-h-[68%] w-72 max-w-[85vw] flex-col overflow-hidden rounded-2xl border border-white/15 bg-black/75 text-zinc-100 shadow-2xl backdrop-blur-xl ${
+            isFullscreen ? "top-16 max-h-[74%]" : ""
+          }`}
+        >
+          <div className="flex items-center justify-between border-b border-white/10 px-3 py-2 text-xs font-semibold">
+            <span>Up Next · 0 tokens</span>
+            <button type="button" onClick={() => setRecsOpen(false)} className="rounded-full px-1.5 text-sm opacity-70 hover:opacity-100">×</button>
+          </div>
+          <div className="overflow-y-auto p-1.5 space-y-1">
+            {recsBusy && <div className="p-3 text-center text-xs opacity-65">Finding related…</div>}
+            {!recsBusy && recs.length === 0 && <div className="p-3 text-center text-xs opacity-60">No related items found.</div>}
+            {recs.map((item, idx) => (
+              <a
+                key={`${item.url}-${idx}`}
+                href={item.url}
+                target="_blank"
+                rel="noreferrer"
+                className="block rounded-xl px-2.5 py-2 text-left transition hover:bg-white/10"
+              >
+                <div className="truncate text-xs font-medium">{item.label}</div>
+                {item.description && <div className="truncate text-[10px] opacity-60">{item.description}</div>}
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Bottom overlay control bar (YouTube-style fade & hover reveal) */}
-      <div
+      <div style={isMiniVideo ? { display: "none" } : undefined}
         onMouseEnter={() => { controlsHoveredRef.current = true; setControlsVisible(true); }}
         onMouseLeave={() => { controlsHoveredRef.current = false; bumpControlsVisibility(); }}
         className={`absolute bottom-0 inset-x-0 z-20 space-y-1.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-3.5 pt-8 pb-2.5 transition-opacity duration-300 sm:px-4 ${
@@ -1505,6 +1629,16 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
 
           <button
             type="button"
+            onClick={() => { void loadUpNext(); }}
+            className={`hidden h-8 shrink-0 items-center rounded-lg px-2.5 text-[11px] font-medium transition sm:inline-flex ${
+              recsOpen ? "bg-violet-500/35 text-violet-100 ring-1 ring-violet-400/60" : "bg-white/10 text-zinc-100 hover:bg-white/20"
+            }`}
+          >
+            Up Next
+          </button>
+
+          <button
+            type="button"
             onClick={toggleFullscreen}
             aria-label={isFullscreen ? "Exit full screen" : "Full screen"}
             title={isFullscreen ? "Exit full screen" : "Full screen"}
@@ -1527,6 +1661,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
         {!error && ended && !loop && <p className="text-center text-[10px] text-zinc-300/80">Finished · close the player when you’re done to remove its cached chunks.</p>}
       </div>
     </section>
+    </div>
       <VideoDrawer
         sourceUrl={sourceUrl}
         videoId={currentVideoId}

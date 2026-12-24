@@ -92,7 +92,7 @@ export function VisionLightbox({
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-white backdrop-blur-md">
             <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Hina Vision</span>
+            <span>Dione Vision</span>
             <span className="text-white/50">·</span>
             <span className="tabular-nums text-white/80">
               {activeIndex + 1} / {items.length}

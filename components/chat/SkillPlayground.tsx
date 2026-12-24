@@ -269,7 +269,7 @@ export function SkillPlayground() {
               <button type="button" onClick={resetOutput} disabled={running} title="Clear output" className="grid h-10 w-10 place-items-center rounded-xl border border-zinc-200 text-zinc-500 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800"><RotateCcw className="h-4 w-4" /></button>
             </div>
           </>}
-          <p className="mt-4 text-[11px] leading-4 text-zinc-400">Local code skills run through Hina’s skill bridge. Image creation uses the endpoint configured in Settings.</p>
+          <p className="mt-4 text-[11px] leading-4 text-zinc-400">Local code skills run through Dione’s skill bridge. Image creation uses the endpoint configured in Settings.</p>
         </section>
 
         <section className="min-h-[520px] rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/70">

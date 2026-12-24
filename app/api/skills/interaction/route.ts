@@ -3,7 +3,7 @@ import { submitSkillInteraction } from "@/lib/ai/skills";
 
 export async function POST(request: Request) {
   const user = await getSessionUser();
-  if (!user) return Response.json({ error: "Sign in to answer Hina's question." }, { status: 401 });
+  if (!user) return Response.json({ error: "Sign in to answer Dione's question." }, { status: 401 });
 
   const origin = request.headers.get("origin");
   if (origin) {

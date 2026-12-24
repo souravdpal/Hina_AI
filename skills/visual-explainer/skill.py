@@ -39,9 +39,26 @@ def show_chart(
             return {"error": "All chart values must be numeric."}
         clean_values.append(num)
 
+    import math
+    if any(not math.isfinite(v) for v in clean_values):
+        return {"error": "Chart values must be finite numbers."}
+    total_val = sum(clean_values)
+    max_val = max(clean_values)
+    is_part_to_whole = (
+        all(v >= 0 for v in clean_values)
+        and total_val > 0
+        and (
+            (95.0 <= total_val <= 105.0)
+            or ("%" not in str(y_label or "") and "%" not in str(subtitle or "") and max_val > 100.0)
+        )
+    )
     mode = chart_type.strip().lower() if isinstance(chart_type, str) else "bar"
     if mode not in {"bar", "line", "area", "donut"}:
         mode = "bar"
+    if mode == "donut" and not is_part_to_whole:
+        mode = "bar"
+        note = "Bar chart used: values are non-additive / multi-select"
+        subtitle = f"{subtitle} · {note}".strip(" ·") if subtitle else note
 
     safe_title = html_lib.escape(str(title or "Interactive Chart"))
     safe_sub = html_lib.escape(str(subtitle or ""))

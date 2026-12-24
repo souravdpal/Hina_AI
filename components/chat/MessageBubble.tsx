@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { HinaLogo } from "../brand/HinaLogo";
 import { AudioLines, Check, Copy, Download, ExternalLink, File as FileIcon, Loader2, Pencil, Play, RotateCcw, Search, Sparkles, User, X } from "lucide-react";
 import { RichMessageContent } from "./RichMessageContent";
 import { CHAT_MODES, Message, SkillGuiArtifact } from "./types";
@@ -168,7 +169,7 @@ export function MessageBubble({
       <div className="group flex justify-end gap-3">
         <div className="max-w-[85%] sm:max-w-[75%] flex flex-col items-end">
           {isEditing ? (
-            <div className="w-full min-w-[260px] sm:min-w-[420px] rounded-2xl border border-indigo-400/50 bg-slate-900/95 p-3 shadow-lg">
+            <div className="w-full min-w-[260px] sm:min-w-[420px] rounded-2xl border border-indigo-400/50 bg-slate-900/95 p-3 ">
               <textarea
                 value={editDraft}
                 onChange={(e) => setEditDraft(e.target.value)}
@@ -308,12 +309,8 @@ export function MessageBubble({
           />
         </button>
       ) : (
-        <div
-          className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${
-            modeInfo?.accentColor ?? "from-indigo-500 to-violet-600"
-          } text-white shadow-xs ring-1 ring-white/15`}
-        >
-          <Sparkles className="h-4 w-4" />
+        <div className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center">
+          <HinaLogo size={44} className="h-11 w-11 object-contain" />
         </div>
       )}
 
@@ -352,7 +349,7 @@ export function MessageBubble({
         {/* Assistant header meta */}
         <div className="mb-1.5 flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-            {assistantName || "Hina AI"}
+            {assistantName || "Dione"}
           </span>
           {modeInfo && (
             <span

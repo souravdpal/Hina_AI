@@ -136,8 +136,8 @@ function chessModelContext(board: SkillGuiArtifact, requireMove: boolean) {
   ];
   if (board.summary) lines.push(`summary: ${board.summary}`);
   if (board.active === false) lines.push("The game has ended. Do not make another move unless the user starts a new game. You can discuss the final position naturally.");
-  else if (requireMove) lines.push("The user just moved. Call stockfish-chess.choose_move using this exact FEN, game_id, and skill_level. Wait for the result, then respond in Hina's natural voice.");
-  else lines.push("This is the current position for conversation. Do not make a move unless the user explicitly asks Hina to move.");
+  else if (requireMove) lines.push("The user just moved. Call stockfish-chess.choose_move using this exact FEN, game_id, and skill_level. Wait for the result, then respond in Dione's natural voice.");
+  else lines.push("This is the current position for conversation. Do not make a move unless the user explicitly asks Dione to move.");
   return lines.join("\n");
 }
 
@@ -757,7 +757,7 @@ export function ChatWorkspace() {
       content: "",
       timestamp: formatTime(),
       mode: modeForReply,
-      activityStatus: "Hina is thinking…",
+      activityStatus: "Dione is thinking…",
       activity: [],
       searches: [],
     };
@@ -769,7 +769,7 @@ export function ChatWorkspace() {
           ...session,
           mode: session.mode,
           modeIsolated: true,
-          taskState: { status: "running", updatedAt: new Date().toISOString(), detail: "Hina is working" },
+          taskState: { status: "running", updatedAt: new Date().toISOString(), detail: "Dione is working" },
           title: conversationTitle,
           updatedAt: "Just now",
           messages: [...session.messages, userMessage, placeholderMessage],
@@ -917,7 +917,7 @@ export function ChatWorkspace() {
       `game_id: ${gameId}`,
       "mood: relaxed",
       "skill_level: 8/20",
-      "Create the board by calling chess.start_game with these exact values. Then greet me briefly in Hina's natural voice and invite my first move.",
+      "Create the board by calling chess.start_game with these exact values. Then greet me briefly in Dione's natural voice and invite my first move.",
     ].join("\n");
     stoppedGamesRef.current.delete(gameId);
     void submitQuery("Let's play chess.", session.mode, { session, modelContext, gameId });
@@ -1091,8 +1091,8 @@ export function ChatWorkspace() {
   const currentSkills = skills.filter((skill) => skill.mode === "all" || skill.mode === activeSession.mode);
   const composerCommands: ComposerCommand[] = [
     { id: "chess", label: "Play chess with Hina", description: "Start an interactive Stockfish game in this chat.", value: "/chess", category: "command" },
-    { id: "search", label: "Search the web or images", description: "Open Hina’s search panel.", value: "/search", category: "command" },
-    { id: "voice", label: "Start a voice call", description: "Talk with Hina using your microphone.", value: "/voice", category: "command" },
+    { id: "search", label: "Search the web or images", description: "Open Dione’s search panel.", value: "/search", category: "command" },
+    { id: "voice", label: "Start a voice call", description: "Talk with Dione using your microphone.", value: "/voice", category: "command" },
     { id: "new", label: "Start a new chat", description: "Create a clean conversation in this mode.", value: "/new", category: "command" },
     { id: "help", label: "Show all commands", description: "Open this list of commands and available skills.", value: "/help", category: "command" },
     ...CHAT_MODES.filter((mode) => mode.id !== "chess").map((mode) => ({ id: `mode-${mode.id}`, label: `Switch to ${mode.label}`, description: mode.description, value: `/mode ${mode.id}`, category: "command" as const })),
@@ -1173,7 +1173,7 @@ export function ChatWorkspace() {
         historyError={historyLoadError}
         onRetryHistory={() => setHistoryRetryToken((value) => value + 1)}
         onToggleTheme={toggleTheme}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => router.push("/settings")}
         onLogout={handleLogout}
       />
 
@@ -1202,7 +1202,7 @@ export function ChatWorkspace() {
 
               {/* Compact mode dropdown (visible on both mobile & desktop) */}
               <div className="flex items-center gap-1.5">
-                {activeSession.mode === "chess" ? <span className="text-xs text-zinc-500">Hina’s conversation</span> : <ModeSelector selectedMode={activeSession.mode} onSelect={handleModeChange} />}
+                {activeSession.mode === "chess" ? <span className="text-xs text-zinc-500">Dione’s conversation</span> : <ModeSelector selectedMode={activeSession.mode} onSelect={handleModeChange} />}
               </div>
               {activeSession.mode === "rp" && <div className="hidden sm:block">{rpCharacterPicker}</div>}
             </div>
@@ -1361,7 +1361,7 @@ export function ChatWorkspace() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => { setHeaderMenuOpen(false); setSettingsOpen(true); }}
+                      onClick={() => { setHeaderMenuOpen(false); router.push("/settings"); }}
                       className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
                     >
                       <span className="flex items-center gap-2.5">
