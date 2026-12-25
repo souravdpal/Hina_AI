@@ -1,4 +1,5 @@
 import { getSessionUser } from "../auth/session";
+import { buildManagedHistory } from "@/lib/ai/context-window";
 import { classifyCommandRisk as pcClassifyRisk, kindOf as pcKindOf, listDir as pcListDir, normalizeRoots as pcNormalizeRoots, resolveSafePath as pcResolveSafe, runReadOnlyCmd as pcRunReadOnly, searchFiles as pcSearchFiles } from "@/lib/pc-bridge";
 import { getSettings } from "../setting/settings";
 import fs from "node:fs/promises";
@@ -1073,7 +1074,7 @@ export async function generateAIResponse(input: {
   }
 
   const storedHistory = getConversationHistory(userId, conversationId, mode, isRp ? 80 : 16);
-  const history = fitHistoryToBudget(storedHistory, isRp ? 24000 : 12000, isRp ? 80 : 16);
+  const history = buildManagedHistory(storedHistory, isRp ? 24000 : 12000, isRp ? 80 : 16, isRp ? 16 : 8);
   if (!input.silentPrompt && (!history.length || history[history.length - 1].role !== "user")) {
     appendConversationMessage({ userId, sessionId: conversationId, role: "user", content: input.query, title, mode: input.mode, artifacts: uploadedFileArtifacts, rpCharacterId: input.rpCharacterId });
   }

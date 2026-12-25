@@ -2,7 +2,7 @@
 
 import { YouTubeFeedCard } from "./YouTubeFeedCard";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { Download, ExternalLink, Link2, Music2, RefreshCw, Send, Square, Video } from "lucide-react";
 import type { SkillGuiArtifact } from "./types";
 import { extractYouTubeId } from "./LinkArtifacts";
@@ -44,6 +44,11 @@ function TrackListCard({ tracks: init, busy }: { tracks: SkillGuiArtifact[]; onS
   const [playingUrl, setPlayingUrl] = useState("");
   const [activePlayer, setActivePlayer] = useState<SkillGuiArtifact | null>(null);
   const [err, setErr] = useState("");
+  useEffect(() => {
+    if (activePlayer) {
+      window.dispatchEvent(new CustomEvent("hina:active-media", { detail: activePlayer }));
+    }
+  }, [activePlayer]);
   if (gone) return null;
 
   const callSkill = async (skillId: string, functionName: string, args: Record<string, unknown>, ms = 12000) => {
@@ -130,8 +135,8 @@ function TrackListCard({ tracks: init, busy }: { tracks: SkillGuiArtifact[]; onS
           <span className="text-xs opacity-50">{open ? "▴" : "▾"}</span>
         </button>
         <div className="flex items-center gap-1.5 shrink-0">
-          <button type="button" onClick={stop} className="hina-chip rounded-full px-3 py-1 text-[11px] whitespace-nowrap">Stop</button>
-          <button type="button" onClick={() => setGone(true)} className="hina-chip h-7 w-7 rounded-full text-sm">×</button>
+          <button type="button" onClick={() => { window.dispatchEvent(new CustomEvent("hina:active-media-clear")); stop(); }} className="hina-chip rounded-full px-3 py-1 text-[11px] whitespace-nowrap">Stop</button>
+          <button type="button" onClick={() => { window.dispatchEvent(new CustomEvent("hina:active-media-clear")); setGone(true); }} className="hina-chip h-7 w-7 rounded-full text-sm">×</button>
         </div>
       </div>
 

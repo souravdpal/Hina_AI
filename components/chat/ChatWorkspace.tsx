@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { LocalPlayer } from "./LocalPlayer";
+import { buildContextSummary } from "@/lib/ai/context-window";
 import { useRouter } from "next/navigation";
 import {
   AudioLines,
@@ -203,6 +205,23 @@ export function ChatWorkspace() {
   const router = useRouter();
   const [sessions, setSessions] = useState<ChatSession[]>(() => [createEmptySession("coding")]);
   const [activeSessionId, setActiveSessionId] = useState<string>("session-default");
+  const activeSessionIdRef = useRef(activeSessionId);
+  useEffect(() => { activeSessionIdRef.current = activeSessionId; }, [activeSessionId]);
+  const [pinnedMedia, setPinnedMedia] = useState<{ artifact: SkillGuiArtifact; sessionId: string } | null>(null);
+  useEffect(() => {
+    const onMedia = (ev: Event) => {
+      const artifact = (ev as CustomEvent<SkillGuiArtifact>).detail;
+      if (!artifact || artifact.kind !== "player") return;
+      setPinnedMedia({ artifact, sessionId: activeSessionIdRef.current });
+    };
+    const onClear = () => setPinnedMedia(null);
+    window.addEventListener("hina:active-media", onMedia);
+    window.addEventListener("hina:active-media-clear", onClear);
+    return () => {
+      window.removeEventListener("hina:active-media", onMedia);
+      window.removeEventListener("hina:active-media-clear", onClear);
+    };
+  }, []);
   const [input, setInput] = useState("");
   const [attachedFiles, setAttachedFiles] = useState<UploadedChatFile[]>([]);
   const [isUploadingFiles, setIsUploadingFiles] = useState(false);
@@ -511,6 +530,36 @@ export function ChatWorkspace() {
     setSessions((prev) => [newSession, ...prev]);
     setActiveSessionId(newSession.id);
     setInput("");
+  };
+
+  const handleContinueInFreshChat = () => {
+    const summary = buildContextSummary(
+      activeSession.messages.map((m) => ({ role: m.role, content: m.content })),
+      1400,
+    );
+    const nextMode = activeSession.mode === "chess" ? "coding" : activeSession.mode;
+    const newSession: ChatSession = {
+      id: `session-${Date.now()}`,
+      title: `${activeSession.title === "New conversation" ? "Continued chat" : activeSession.title.slice(0, 36)} (cont.)`,
+      updatedAt: "Just now",
+      mode: nextMode,
+      modeIsolated: true,
+      ...(nextMode === "rp" && activeSession.rpCharacterId ? { rpCharacterId: activeSession.rpCharacterId } : {}),
+      messages: [],
+    };
+    clearPendingAttachments();
+    activeChatRequestRef.current?.abort();
+    activeChatRequestRef.current = null;
+    stopStreamingRef.current = true;
+    setStreamingMessageId(null);
+    setIsWaitingForResponse(false);
+    setSessions((prev) => [newSession, ...prev]);
+    setActiveSessionId(newSession.id);
+    setInput("");
+    if (summary) {
+      const handoff = `Continue smoothly from the previous conversation summary below. Keep context sharp and wait for my next instruction with a brief 1-line acknowledgment.\n\n${summary}`;
+      void submitQuery(handoff, nextMode, { session: newSession, silentPrompt: true });
+    }
   };
 
   const handleNewChat = () => {
@@ -1121,7 +1170,48 @@ export function ChatWorkspace() {
     </select>
   </label>;
 
-  const chatComposer = <ChatInput
+  const ctxChars = activeSession.messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
+  const ctxLimit = activeSession.mode === "rp" ? 24000 : 12000;
+  const ctxPct = Math.min(100, Math.round((ctxChars / ctxLimit) * 100));
+  const ctxTone = ctxPct >= 80 ? "bg-rose-400" : ctxPct >= 50 ? "bg-amber-400" : "bg-violet-400";
+  const contextPill = activeSession.messages.length >= 2 ? (
+    <div className="mb-1.5 flex justify-center px-4">
+      <div className="inline-flex items-center gap-2.5 rounded-full border border-white/[0.08] bg-[#141418]/80 px-2.5 py-1 text-[10.5px] text-zinc-400 shadow-lg shadow-black/20 backdrop-blur-md">
+        <span className="text-[9.5px] font-medium uppercase tracking-[0.08em] text-zinc-500">Ctx</span>
+        <div className="h-1 w-14 overflow-hidden rounded-full bg-white/[0.08]">
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${ctxTone}`}
+            style={{ width: `${Math.max(4, ctxPct)}%` }}
+          />
+        </div>
+        <span className="tabular-nums text-zinc-300">
+          {ctxPct}% <span className="text-zinc-600">·</span> {activeSession.messages.length} msgs
+        </span>
+        <button
+          type="button"
+          onClick={handleContinueInFreshChat}
+          className="rounded-full border border-violet-400/30 bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-200 transition hover:bg-violet-500/30"
+        >
+          Fresh chat
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  const ctxFull = ctxPct >= 100;
+  const chatComposer = ctxFull ? (
+    <div className="rounded-2xl border border-rose-400/35 bg-rose-500/[0.08] px-4 py-3.5 text-center backdrop-blur-xl shadow-[0_0_24px_rgba(244,63,94,0.10)]">
+      <p className="text-xs font-semibold text-rose-100">Context window full (100% · {activeSession.messages.length} msgs)</p>
+      <p className="mt-1 text-[11px] text-zinc-300">This chat is locked to prevent drift and hallucinations. Your long-term memories stay saved.</p>
+      <button
+        type="button"
+        onClick={handleContinueInFreshChat}
+        className="mt-3 inline-flex items-center gap-2 rounded-xl bg-violet-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-violet-400"
+      >
+        Continue in new chat with summary
+      </button>
+    </div>
+  ) : <>{contextPill}<ChatInput
     value={input}
     onChange={setInput}
     onSend={() => handleComposerSend(input)}
@@ -1148,7 +1238,7 @@ export function ChatWorkspace() {
     }
     disabled={hasPendingInteractivePrompt}
     compact={isChessRoom}
-  />;
+  /></>;
 
   return (
     <div className="flex h-dvh min-h-0 w-full overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -1468,6 +1558,24 @@ export function ChatWorkspace() {
       <SearchPanel open={searchOpen} initialQuery={input} onClose={() => setSearchOpen(false)} />
       <PcExplorerModal open={pcOpen} onClose={() => setPcOpen(false)} onAskAbout={(prompt) => setInput(prompt)} />
 
+      {pinnedMedia && pinnedMedia.sessionId !== activeSessionId && (
+        <div className="fixed bottom-20 right-4 z-40 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-white/15 bg-[#0b0b12]/95 shadow-2xl backdrop-blur-xl">
+          <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-[11px] text-zinc-300">
+            <span className="truncate font-medium">Playing from previous chat</span>
+            <button
+              type="button"
+              onClick={() => setPinnedMedia(null)}
+              aria-label="Close player"
+              className="ml-2 rounded-md px-1.5 py-0.5 text-zinc-400 hover:bg-white/10 hover:text-white"
+            >
+              ×
+            </button>
+          </div>
+          <div className="p-2">
+            <LocalPlayer artifact={pinnedMedia.artifact} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -619,9 +619,10 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
     const startAt = pendingSeekRef.current > 1 ? pendingSeekRef.current : -1;
     const hls = new Hls({
       startPosition: startAt,
-      maxBufferLength: 30,
-      maxMaxBufferLength: 60,
-      backBufferLength: 15,
+      maxBufferLength: 60,
+      maxMaxBufferLength: 180,
+      backBufferLength: 300,
+      startFragPrefetch: true,
       maxBufferHole: 0.5,
       nudgeMaxRetry: 10,
       fragLoadPolicy: {

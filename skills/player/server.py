@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 CHUNK_SIZE = 1 * 1024 * 1024
 MAX_RESPONSE_RANGE = 8 * 1024 * 1024
 PREFETCH_AHEAD = 3
-HLS_SEGMENT_SECONDS = 6
+HLS_SEGMENT_SECONDS = 4
 DEFAULT_MAX_HEIGHT = 1080
 MAX_FULL_MUX_SECONDS = 0  # 15 min cap for full-file muxing on plain /stream/
 QUALITY_ALIASES = {
@@ -391,7 +391,7 @@ def _ffmpeg_headers_arg(headers: dict[str, str]) -> str:
     return "".join(f"{key}: {value}\r\n" for key, value in headers.items() if key.lower() != "range")
 
 
-def _evict_old_hls_segments(seg_dir: Path, keep_center: int, radius: int = 10) -> None:
+def _evict_old_hls_segments(seg_dir: Path, keep_center: int, radius: int = 120) -> None:
     """Drop segments far away from the current playhead to keep disk usage tiny."""
     try:
         for item in seg_dir.glob("seg_*.ts"):

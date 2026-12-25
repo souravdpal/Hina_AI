@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { AuthUser, ChatSession } from "@/interface";
+import { HinaLogo } from "../brand/HinaLogo";
 
 interface ChatSidebarProps {
   sessions: ChatSession[];
@@ -66,24 +67,22 @@ export function ChatSidebar({
       {/* Sidebar panel */}
       <aside
         aria-label="Chat history sidebar"
-        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/95 transition-all duration-200 ease-out lg:static ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-zinc-200/80 dark:border-white/[0.07] bg-zinc-50/90 dark:bg-[#090910]/85 backdrop-blur-xl transition-all duration-200 ease-out lg:static ${
           mobileOpen ? "translate-x-0" : "-translate-x-full"
         } lg:translate-x-0 ${
           desktopOpen ? "lg:w-72" : "lg:w-0 lg:overflow-hidden lg:border-r-0"
         }`}
       >
         {/* Brand + mobile close */}
-        <div className="flex h-14 shrink-0 items-center justify-between px-4 border-b border-zinc-200/80 dark:border-zinc-800">
+        <div className="flex h-14 shrink-0 items-center justify-between px-4 border-b border-zinc-200/80 dark:border-white/[0.06]">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm">
-              <Sparkles className="h-4 w-4" />
-            </div>
+            <HinaLogo size={38} className="h-9 w-9" />
             <div>
-              <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 leading-none">
-                Hina AI
+              <p className="text-sm font-semibold tracking-tight text-zinc-900 dark:text-white leading-none">
+                Dione
               </p>
-              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Workspace Chat
+              <p className="text-[10px] uppercase tracking-[0.14em] text-zinc-500 dark:text-zinc-400 mt-1">
+                Workspace
               </p>
             </div>
           </div>
@@ -128,10 +127,10 @@ export function ChatSidebar({
               return (
                 <div
                   key={session.id}
-                  className={`group flex items-center gap-2 rounded-xl px-2.5 py-2 transition-colors ${
+                  className={`group relative flex items-center gap-2 rounded-xl px-2.5 py-2 transition-all ${
                     isActive
-                      ? "bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-xs ring-1 ring-zinc-200/80 dark:ring-zinc-700/70"
-                      : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/50 dark:hover:bg-zinc-800/50"
+                      ? "bg-white dark:bg-violet-500/[0.14] text-zinc-900 dark:text-white shadow-sm ring-1 ring-zinc-200/80 dark:ring-violet-400/30 before:absolute before:left-1 before:top-2 before:bottom-2 before:w-0.5 before:rounded-full before:bg-violet-400"
+                      : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200/60 dark:hover:bg-white/[0.05] hover:text-zinc-900 dark:hover:text-zinc-100"
                   }`}
                 >
                   <button
