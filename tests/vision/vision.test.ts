@@ -84,7 +84,7 @@ function makeCandidate(overrides: Partial<VisionImageResult> = {}): VisionImageR
   };
 }
 
-describe("Hina Vision pipeline", () => {
+describe("Dione Vision pipeline", () => {
   beforeEach(() => {
     process.env.HINA_VISION_DB_PATH = testDbPath;
     resetVisionDbForTests();

@@ -140,7 +140,7 @@ export function SearchPanel({ open, initialQuery, onClose }: SearchPanelProps) {
           <div>
             <h2 id="search-panel-title" className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
               <Sparkles className="h-4 w-4 text-emerald-500" />
-              Hina Vision &amp; Web Search
+              Dione Vision &amp; Web Search
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500">
               Context-aware multi-provider image retrieval, quality ranking, and saved collection
@@ -283,7 +283,7 @@ export function SearchPanel({ open, initialQuery, onClose }: SearchPanelProps) {
               <div className="py-16 text-center text-zinc-500">
                 <Bookmark className="mx-auto mb-2 h-6 w-6 opacity-40" />
                 <p className="text-sm font-medium">No saved images yet.</p>
-                <p className="mt-1 text-xs text-zinc-400">Bookmark images from any Hina Vision gallery to keep them here.</p>
+                <p className="mt-1 text-xs text-zinc-400">Bookmark images from any Dione Vision gallery to keep them here.</p>
               </div>
             )
           ) : (

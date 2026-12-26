@@ -40,7 +40,7 @@ export async function requestPermission(input: {
     abortHandler = abort;
     pending.set(id, { userId: input.userId, resolve, timer, sessionKey: input.sessionKey, actionKey: input.actionKey, signal: input.signal, abort });
     input.signal?.addEventListener("abort", abort, { once: true });
-    input.onEvent?.({ type: "permission_request", id, title: "Hina needs your approval", action: input.action, commandOrPath: input.commandOrPath.slice(0, 2000), risk: input.risk, scope: "once" });
+    input.onEvent?.({ type: "permission_request", id, title: "Dione needs your approval", action: input.action, commandOrPath: input.commandOrPath.slice(0, 2000), risk: input.risk, scope: "once" });
   });
   if (abortHandler) input.signal?.removeEventListener("abort", abortHandler);
   if (decision === "session") grants.add(grantKey(input.userId, input.sessionKey, input.actionKey));

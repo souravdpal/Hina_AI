@@ -14,8 +14,8 @@ export const CHAT_MODES: ModeOption[] = [
   {
     id: "chess",
     label: "Chess",
-    tagline: "Play with Hina",
-    description: "Play Hina in a live chess board inside the chat",
+    tagline: "Play with Dione",
+    description: "Play Dione in a live chess board inside the chat",
     accentColor: "from-amber-500 to-orange-500",
     badgeClass: "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
   },

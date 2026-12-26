@@ -291,7 +291,7 @@ export function VideoDrawer({
               setLiked(next);
               persist({ liked: next });
             }}
-            title="Like in Hina"
+            title="Like in Dione"
             className={`inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition ${
               liked ? "bg-rose-500/20 text-rose-300" : "bg-white/[0.06] text-white/75 hover:bg-white/10 hover:text-white"
             }`}

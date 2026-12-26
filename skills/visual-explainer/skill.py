@@ -1,4 +1,4 @@
-"""Interactive in-chat visuals, charts, diagrams, and JSX exercises for Hina."""
+"""Interactive in-chat visuals, charts, diagrams, and JSX exercises for Dione."""
 
 import html as html_lib
 import json

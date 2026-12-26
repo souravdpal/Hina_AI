@@ -1,4 +1,4 @@
-"""Stockfish UCI adapter for Hina's chess game."""
+"""Stockfish UCI adapter for Dione's chess game."""
 
 import os
 import re
@@ -15,7 +15,7 @@ START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 
 def start_game(game_id: str = "", mood: str = "relaxed", skill_level: int = 8) -> dict:
-    """Create a fresh in-chat board for Hina and the user."""
+    """Create a fresh in-chat board for Dione and the user."""
     if mood not in {"playful", "relaxed", "focused", "competitive"}:
         raise ValueError("mood must be playful, relaxed, focused, or competitive.")
     if not isinstance(skill_level, int) or isinstance(skill_level, bool) or not 0 <= skill_level <= 20:
@@ -33,7 +33,7 @@ def _engine_path() -> str:
         found = shutil.which(candidate) if "/" not in candidate else candidate
         if found and os.path.isfile(found) and os.access(found, os.X_OK):
             return found
-    raise FileNotFoundError("Stockfish was not found. On Arch, check `command -v stockfish`; if it is installed but not visible to Hina, set STOCKFISH_PATH to that executable before starting the app.")
+    raise FileNotFoundError("Stockfish was not found. On Arch, check `command -v stockfish`; if it is installed but not visible to Dione, set STOCKFISH_PATH to that executable before starting the app.")
 
 
 def _read_until(process: subprocess.Popen, expected: str, timeout: float = 3.0) -> list[str]:

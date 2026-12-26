@@ -12,7 +12,7 @@ _spec.loader.exec_module(_module)
 
 
 def play_video(url: str, quality: str = "", start_time: float = 0.0) -> dict:
-    """Open a YouTube URL in Hina's local in-chat player (optional quality and start_time in seconds)."""
+    """Open a YouTube URL in Dione's local in-chat player (optional quality and start_time in seconds)."""
     return _module.play_video(url=url, quality=quality, start_time=start_time)
 
 

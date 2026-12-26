@@ -1,4 +1,4 @@
-"""YouTube & YouTube Music search and interactive recommendation skill for Hina."""
+"""YouTube & YouTube Music search and interactive recommendation skill for Dione."""
 
 from functools import lru_cache
 import importlib.util
@@ -140,7 +140,7 @@ def _get_local_player():
   player_path = Path(__file__).resolve().parents[1] / "player" / "player.py"
   spec = importlib.util.spec_from_file_location("hina_music_local_player", player_path)
   if spec is None or spec.loader is None:
-    raise RuntimeError("Could not load Hina's local video player.")
+    raise RuntimeError("Could not load Dione's local video player.")
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
   return module
@@ -162,7 +162,7 @@ def _choice_tree(items: list[dict[str, Any]], heading: str) -> dict[str, Any]:
     ]
     row_children.extend([
         {"type": "div", "props": {"layout": "stack"}, "children": detail_children},
-        {"type": "button", "props": {"value": item["video_id"]}, "children": ["Play in Hina"]},
+        {"type": "button", "props": {"value": item["video_id"]}, "children": ["Play in Dione"]},
     ])
     cards.append({"type": "article", "children": [{"type": "div", "props": {"layout": "row"}, "children": row_children}]})
 
@@ -170,7 +170,7 @@ def _choice_tree(items: list[dict[str, Any]], heading: str) -> dict[str, Any]:
       "type": "section",
       "children": [
           {"type": "h2", "children": [heading]},
-          {"type": "p", "children": ["Choose a result to open it in Hina's local player, or skip to keep browsing."]},
+          {"type": "p", "children": ["Choose a result to open it in Dione's local player, or skip to keep browsing."]},
           {"type": "div", "props": {"layout": "stack"}, "children": cards},
           {"type": "button", "props": {"value": "skip"}, "children": ["Skip playback"]},
       ],
@@ -187,7 +187,7 @@ def _offer_results(items: list[dict[str, Any]], heading: str, title: str) -> dic
   selected = next((item for item in items if item["video_id"] == action), None)
   player_result = None
   if selected:
-    progress(f"Opening '{selected['title']}' in Hina's local player...")
+    progress(f"Opening '{selected['title']}' in Dione's local player...")
     try:
       player_result = _get_local_player().play_video(selected["url"])
     except Exception as error:
@@ -262,7 +262,7 @@ def _search_ytm(
 # 1. Model Tool: Search Music (Songs)
 # ---------------------------------------------------------------------------
 def search_music(query: str, limit: int = 5) -> dict[str, Any]:
-  """Search YouTube Music songs and let the user play one in Hina's local player."""
+  """Search YouTube Music songs and let the user play one in Dione's local player."""
   return _search_ytm(
       query,
       search_filter="songs",
@@ -279,7 +279,7 @@ def search_music(query: str, limit: int = 5) -> dict[str, Any]:
 # 2. Model Tool: Search Music Videos
 # ---------------------------------------------------------------------------
 def search_music_videos(query: str, limit: int = 5) -> dict[str, Any]:
-  """Search official music videos and let the user play one in Hina's local player."""
+  """Search official music videos and let the user play one in Dione's local player."""
   return _search_ytm(
       query,
       search_filter="videos",

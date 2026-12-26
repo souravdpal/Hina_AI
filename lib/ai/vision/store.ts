@@ -39,7 +39,7 @@ function db() {
         results_json TEXT NOT NULL,
         page INTEGER NOT NULL DEFAULT 1,
         has_more INTEGER NOT NULL DEFAULT 0,
-        provider TEXT NOT NULL DEFAULT 'Hina Vision',
+        provider TEXT NOT NULL DEFAULT 'Dione Vision',
         diagnostics_json TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
@@ -86,7 +86,7 @@ function db() {
     const sessionCols = database.prepare("PRAGMA table_info(vision_search_sessions)").all() as Array<{ name: string }>;
     if (!sessionCols.some((c) => c.name === "page")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN page INTEGER NOT NULL DEFAULT 1");
     if (!sessionCols.some((c) => c.name === "has_more")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN has_more INTEGER NOT NULL DEFAULT 0");
-    if (!sessionCols.some((c) => c.name === "provider")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'Hina Vision'");
+    if (!sessionCols.some((c) => c.name === "provider")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'Dione Vision'");
     if (!sessionCols.some((c) => c.name === "diagnostics_json")) database.exec("ALTER TABLE vision_search_sessions ADD COLUMN diagnostics_json TEXT");
 
     const fbCols = database.prepare("PRAGMA table_info(vision_image_feedback)").all() as Array<{ name: string }>;
@@ -140,7 +140,7 @@ function decodeSession(row: SessionRow): VisionSearchSession | undefined {
       results: JSON.parse(row.results_json),
       page: Number(row.page ?? 1) || 1,
       hasMore: Boolean(row.has_more),
-      provider: row.provider || "Hina Vision",
+      provider: row.provider === "Hina Vision" ? "Dione Vision" : row.provider || "Dione Vision",
       ...(diagnostics ? { diagnostics } : {}),
       createdAt: row.created_at,
     };
@@ -168,7 +168,7 @@ export function saveVisionSearchSession(
       JSON.stringify(results),
       input.page ?? 1,
       input.hasMore ? 1 : 0,
-      input.provider ?? "Hina Vision",
+      input.provider ?? "Dione Vision",
       input.diagnostics ? JSON.stringify(input.diagnostics) : null,
     );
 
@@ -437,7 +437,7 @@ export function visionResultsForChat(session: VisionSearchSession, savedIds?: Se
   return {
     query: session.query,
     kind: "images" as const,
-    provider: session.provider || "Hina Vision",
+    provider: session.provider || "Dione Vision",
     searchId: session.id,
     spec: session.spec,
     hasMore: session.hasMore,

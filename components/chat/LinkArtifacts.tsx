@@ -154,7 +154,7 @@ export function extractArtifactsFromContent(
       currentOrigin
     );
 
-    // Ignore relative paths that aren't real Hina download routes (prevents 404 cards for /file.toml, /etc/..., etc.)
+    // Ignore relative paths that aren't real Dione download routes (prevents 404 cards for /file.toml, /etc/..., etc.)
     if (isRelativePath && !isDownloadRoute && !imgMatch) {
       return;
     }

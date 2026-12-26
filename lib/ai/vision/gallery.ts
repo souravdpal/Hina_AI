@@ -48,7 +48,7 @@ function buildCacheKey(spec: ImageQuerySpec, page: number, providerIds: string[]
     .digest("hex");
 }
 
-function summarizeProviderNames(statuses: VisionProviderStatus[], fallback = "Hina Vision") {
+function summarizeProviderNames(statuses: VisionProviderStatus[], fallback = "Dione Vision") {
   const okNames = statuses.filter((s) => s.ok && s.count > 0).map((s) => s.name);
   if (!okNames.length) return fallback;
   return okNames.slice(0, 3).join(" + ");

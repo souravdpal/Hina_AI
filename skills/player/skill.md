@@ -1,6 +1,6 @@
 ---
 name: Local Video Player
-description: Play YouTube videos in Hina's in-chat player with a local disk cache configured in Settings.
+description: Play YouTube videos in Dione's in-chat player with a local disk cache configured in Settings.
 mode: all
 ---
 
@@ -59,7 +59,7 @@ Arguments:
 Returns matching tracks with `filename`, clean `title`, `size`, and `modified`.
 
 ## Function: play_download
-Play an already-downloaded song or video offline right inside Hina's chat without hitting YouTube.
+Play an already-downloaded song or video offline right inside Dione's chat without hitting YouTube.
 
 Arguments:
 - `filename` (string): exact filename returned by `search_downloads` or `list_downloads`.

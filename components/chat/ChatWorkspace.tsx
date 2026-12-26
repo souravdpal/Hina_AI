@@ -1041,8 +1041,8 @@ export function ChatWorkspace() {
       updateChessBoard(sessionId, board.gameId, (current) => current.active === false ? current : nextBoard);
 
       const notable = [...moments];
-      if (result.engine_move && isCapture(board.fen, result.engine_move)) notable.push("Hina captured a piece");
-      if (finalStatus === "Check") notable.push("Hina gave check");
+      if (result.engine_move && isCapture(board.fen, result.engine_move)) notable.push("Dione captured a piece");
+      if (finalStatus === "Check") notable.push("Dione gave check");
       if (finalStatus === "Checkmate" || finalStatus.startsWith("Draw")) notable.push(finalStatus.toLowerCase());
       if (moves.length === 20) notable.push("the opening transitioned into the middlegame");
       const oldCp = evaluationCentipawns(previousEvaluation);
@@ -1139,7 +1139,7 @@ export function ChatWorkspace() {
 
   const currentSkills = skills.filter((skill) => skill.mode === "all" || skill.mode === activeSession.mode);
   const composerCommands: ComposerCommand[] = [
-    { id: "chess", label: "Play chess with Hina", description: "Start an interactive Stockfish game in this chat.", value: "/chess", category: "command" },
+    { id: "chess", label: "Play chess with Dione", description: "Start an interactive Stockfish game in this chat.", value: "/chess", category: "command" },
     { id: "search", label: "Search the web or images", description: "Open Dione’s search panel.", value: "/search", category: "command" },
     { id: "voice", label: "Start a voice call", description: "Talk with Dione using your microphone.", value: "/voice", category: "command" },
     { id: "new", label: "Start a new chat", description: "Create a clean conversation in this mode.", value: "/new", category: "command" },
@@ -1233,7 +1233,7 @@ export function ChatWorkspace() {
       hasPendingInteractivePrompt
         ? "Answer the interactive prompt above to continue…"
         : isChessRoom
-          ? "Talk to Hina about the position…"
+          ? "Talk to Dione about the position…"
           : undefined
     }
     disabled={hasPendingInteractivePrompt}

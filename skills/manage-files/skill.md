@@ -20,7 +20,7 @@ functions:
   - reset_workspace
 ---
 
-# Hina Linux Terminal Workspace Rules
+# Dione Linux Terminal Workspace Rules
 
 Each conversation has a persistent working folder under `sessions/<conversation-id>/` inside the private manage-files output folder. The workspace creates `input_copies/`, `project/`, `exports/`, `logs/`, and `.pylib/`; uploads are retained in `uploads/` for compatibility and snapshotted before editing. Work on copies in `project/`, keep originals immutable, and export only finished results.
 
@@ -72,7 +72,7 @@ Inspect, destroy, or recreate this chat's persistent Docker environment. Destroy
 
 Keep command output concise in chat; the full output is saved in the clickable Terminal log. If a task is interrupted, resume from existing files and logs instead of repeating completed commands.
 
-Use the exact tool name and generated parameter schema shown in Hina's tool list. For example, call `skill_manage_files_run_shell` with `command`, optionally `timeout_seconds`, `max_output_chars`, and `show_card`; do not call a bare `run_shell` tool or guess arguments. The shell is a real Bash environment inside the per-chat Docker container when available, with Bubblewrap as fallback. If a package or command is missing, inspect the error, install or configure it inside the workspace when possible, and retry with a focused command.
+Use the exact tool name and generated parameter schema shown in Dione's tool list. For example, call `skill_manage_files_run_shell` with `command`, optionally `timeout_seconds`, `max_output_chars`, and `show_card`; do not call a bare `run_shell` tool or guess arguments. The shell is a real Bash environment inside the per-chat Docker container when available, with Bubblewrap as fallback. If a package or command is missing, inspect the error, install or configure it inside the workspace when possible, and retry with a focused command.
 1. **Never Dump Full Files:** Even if a file is 10,000 lines long, **never** run `cat big_file.py` without slicing.
    - Start with `list_files(location="session")` for the current chat's files, or use `workspace_overview()` for the workspace and runtime summary. `list_files` reports metadata only; it never loads file bodies.
    - Use `inspect_code_slice(rel_path="path/to/file", start_line=1, end_line=60)` or `inspect_code_slice(rel_path="path/to/file", grep_pattern="def target_fn")` to read only the exact window you need.

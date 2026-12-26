@@ -521,8 +521,8 @@ export function getAgentTaskState(userId: number, sessionId: string): AgentTaskS
   if (!row) return undefined;
   const updatedAt = new Date(`${row.updated_at.replace(" ", "T")}Z`);
   if (["running", "working"].includes(row.status) && Date.now() - updatedAt.getTime() > 45_000) {
-    setAgentTaskState(userId, sessionId, "interrupted", "Hina stopped before marking this task complete.");
-    return { status: "interrupted", updatedAt: new Date().toISOString(), detail: "Hina stopped before marking this task complete." };
+    setAgentTaskState(userId, sessionId, "interrupted", "Dione stopped before marking this task complete.");
+    return { status: "interrupted", updatedAt: new Date().toISOString(), detail: "Dione stopped before marking this task complete." };
   }
   return { status: row.status, updatedAt: updatedAt.toISOString(), ...(row.detail ? { detail: row.detail } : {}) };
 }

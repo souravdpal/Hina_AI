@@ -1,4 +1,4 @@
-"""Stream user-visible progress and artifacts from a Python skill to Hina's UI.
+"""Stream user-visible progress and artifacts from a Python skill to Dione's UI.
 
 Import these helpers from any skills/<id>/skill.py module. Run documented
 functions through the chat skill bridge or the in-app /skills playground.
@@ -42,13 +42,13 @@ def _url(value: str) -> str:
 def _send(payload: dict) -> None:
     target = getattr(sys, "__stdout__", None)
     if target is None:
-        raise RuntimeError("GUI events are only available inside the Hina skill bridge.")
+        raise RuntimeError("GUI events are only available inside the Dione skill bridge.")
     target.write(_PREFIX + json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
     target.flush()
 
 
 def progress(message: str) -> None:
-    """Show a short progress update in Hina's live activity panel."""
+    """Show a short progress update in Dione's live activity panel."""
     text = _text(message, "message")
     if not text:
         raise ValueError("message cannot be empty.")
@@ -124,7 +124,7 @@ def player(
     source_url: str = "",
     quality: str = "",
 ) -> None:
-    """Open a local cached stream in Hina's custom in-chat player."""
+    """Open a local cached stream in Dione's custom in-chat player."""
     stream_url = _url(url)
     identifier = _text(session_id, "session_id", 32).lower()
     if not re.fullmatch(r"[a-f0-9]{32}", identifier):
@@ -152,7 +152,7 @@ def output_dir() -> Path:
     """Return and create this skill run's default output folder."""
     configured = os.environ.get("HINA_OUTPUT_DIR", "").strip()
     if not configured:
-        raise RuntimeError("The private output folder is available inside an authenticated Hina skill run.")
+        raise RuntimeError("The private output folder is available inside an authenticated Dione skill run.")
     folder = Path(configured).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     return folder
@@ -188,13 +188,13 @@ def download(filename: str, title: str = "", description: str = "") -> None:
     relative_path = selected.relative_to(folder).as_posix()
     skill_id = _text(os.environ.get("HINA_SKILL_ID", ""), "skill id", 64)
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", skill_id):
-        raise RuntimeError("download() must run inside the Hina skill bridge.")
+        raise RuntimeError("download() must run inside the Dione skill bridge.")
     url = "/api/skill-output?" + urlencode({"skill_id": skill_id, "path": relative_path})
     artifact("download", url, label=title or wanted, description=description, filename=wanted)
 
 
 def site(url: str, title: str = "", description: str = "", height: int = 560) -> None:
-    """Show a compact, clickable website card in Hina's chat."""
+    """Show a compact, clickable website card in Dione's chat."""
     site_url = _url(url)
     if not isinstance(height, int) or isinstance(height, bool):
         raise TypeError("height must be an integer.")
@@ -234,7 +234,7 @@ def html(document: str, title: str = "HTML preview", height: int = 420) -> None:
     })
 
 
-def jsx(tree: dict, title: str = "Hina needs your input") -> dict:
+def jsx(tree: dict, title: str = "Dione needs your input") -> dict:
     """Render a safe interactive JSX-style component tree and wait for its response.
 
     The tree is JSON data, not executable JavaScript. Allowed node types and
@@ -262,7 +262,7 @@ def jsx(tree: dict, title: str = "Hina needs your input") -> dict:
     })
     source = getattr(sys, "__stdin__", None)
     if source is None:
-        raise RuntimeError("Interactive JSX requires Hina's skill bridge.")
+        raise RuntimeError("Interactive JSX requires Dione's skill bridge.")
     line = source.readline()
     if not line:
         raise RuntimeError("The interactive response channel closed before a response arrived.")
@@ -278,7 +278,7 @@ def jsx(tree: dict, title: str = "Hina needs your input") -> dict:
 
 
 def chess_board(game_id: str, fen: str, mood: str = "relaxed", skill_level: int = 8) -> None:
-    """Place an interactive Hina chess board directly in the current chat reply."""
+    """Place an interactive Dione chess board directly in the current chat reply."""
     identifier = _text(game_id, "game_id", 80)
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", identifier):
         raise ValueError("game_id must contain only letters, numbers, underscores, or hyphens.")
@@ -290,7 +290,7 @@ def chess_board(game_id: str, fen: str, mood: str = "relaxed", skill_level: int 
 
 
 def chess_move(uci_move: str, fen: str, skill_level: int, game_id: str, evaluation: str = "") -> None:
-    """Send Stockfish's selected move to an active Hina chess board."""
+    """Send Stockfish's selected move to an active Dione chess board."""
     move = _text(uci_move, "uci_move", 5).lower()
     if not re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", move):
         raise ValueError("uci_move must be a legal-looking UCI move such as e2e4 or e7e8q.")
@@ -308,7 +308,7 @@ def chess_move(uci_move: str, fen: str, skill_level: int, game_id: str, evaluati
             "uciMove": move,
             "fen": position,
             "gameId": identifier,
-            "label": f"Hina played {move}",
+            "label": f"Dione played {move}",
             "description": f"Stockfish skill level {skill_level}/20",
             "evaluation": score,
         },

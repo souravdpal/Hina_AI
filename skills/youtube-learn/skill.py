@@ -1,4 +1,4 @@
-"""Transcript extraction and tutorial learning for Hina."""
+"""Transcript extraction and tutorial learning for Dione."""
 
 import importlib.util
 import os

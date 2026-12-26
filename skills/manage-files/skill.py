@@ -248,7 +248,7 @@ def _workspace_container_name(root: Path) -> str:
 
 
 def _docker_workspace_available() -> bool:
-    """Use Docker when this Hina process can reach its daemon; otherwise use bwrap."""
+    """Use Docker when this Dione process can reach its daemon; otherwise use bwrap."""
     docker = shutil.which("docker")
     if not docker:
         return False
@@ -382,7 +382,7 @@ def manage_workspace_container(action: str = "status") -> dict:
     root = _workspace_root()
     docker = shutil.which("docker")
     if not docker or not _docker_workspace_available():
-        return {"ok": False, "error": "Docker is not available to Hina's server process."}
+        return {"ok": False, "error": "Docker is not available to Dione's server process."}
     name = _workspace_container_name(root)
     if action == "status":
         result = _docker_command(docker, "inspect", "--format={{.State.Running}}", name)
@@ -480,7 +480,7 @@ def _file_metadata(base: Path, limit: int = 200, exclude_top_level: set[str] | N
 
 
 def _render_terminal_card(title: str, command: str, output: str, exit_code: int, duration_ms: float) -> None:
-    """Render a compact terminal card in Hina's chat UI."""
+    """Render a compact terminal card in Dione's chat UI."""
     badge_color = "#22c55e" if exit_code == 0 else "#ef4444"
     status = f"EXIT {exit_code}"
     doc = f"""<!DOCTYPE html>
@@ -946,7 +946,7 @@ def run_shell(
         server_log_path = f"/workspace/.runtime/server_{time.time_ns()}.log"
         server_command_body = re.sub(r"(?<![&>])&\s*$", "", requested_command.strip()).rstrip()
         command = f"nohup /bin/bash --noprofile --norc -lc {shlex.quote(server_command_body)} > {shlex.quote(server_log_path)} 2>&1 < /dev/null & echo HINA_SERVER_PID=$!"
-        progress("Starting the development server in the background so Hina can return its browser link")
+        progress("Starting the development server in the background so Dione can return its browser link")
 
     command_args: list[str]
     runtime_dir = root / ".runtime"
@@ -1318,7 +1318,7 @@ def inspect_code_slice(
 # ---------------------------------------------------------------------------
 
 def preview_workspace_html(rel_path: str, height: int = 480) -> dict:
-    """Load a workspace HTML file into Hina's live sandboxed preview card."""
+    """Load a workspace HTML file into Dione's live sandboxed preview card."""
     target = _resolve_in_workspace(rel_path)
     if not target.is_file():
         return {"error": f"HTML file not found: {rel_path}"}
@@ -1365,7 +1365,7 @@ def open_workspace_panel() -> dict:
     """Render an interactive JSX control card in chat."""
     tree = {
         "type": "Card",
-        "props": {"title": "Hina Linux Workspace"},
+        "props": {"title": "Dione Linux Workspace"},
         "children": [
             {
                 "type": "Input",

@@ -15,9 +15,10 @@
 !.env.*.example
 persona.md
 
-# Hina runtime data, user uploads/exports, databases, and local server state
+# Dione runtime data, user uploads/exports, databases, and local server state
 /data/
 /.hina-run/
+/.dione-run/
 /.hina-app.log
 *.db
 *.db-*

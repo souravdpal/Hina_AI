@@ -1,4 +1,4 @@
-"""Functions for Hina's local in-chat video player."""
+"""Functions for Dione's local in-chat video player."""
 
 import fcntl
 import json
@@ -309,7 +309,7 @@ def search_downloads(query: str = "") -> dict:
 
 
 def play_download(filename: str) -> dict:
-    """Play an already-downloaded song or video offline right inside Hina's chat."""
+    """Play an already-downloaded song or video offline right inside Dione's chat."""
     from urllib.parse import quote
     try:
         if not isinstance(filename, str) or not filename or len(filename) > 255 or "/" in filename or "\\" in filename or ".." in filename:

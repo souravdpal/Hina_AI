@@ -64,9 +64,9 @@ function cleanLabel(raw?: string) {
 }
 
 export function buildChatMarkdown(session: ExportableChatSession): string {
-  const title = (session.title || "").trim() || "Hina AI Chat";
+  const title = (session.title || "").trim() || "Dione AI Chat";
   const mode = (session.mode || "chat").toUpperCase();
-  const assistantLabel = session.rpCharacterName?.trim() || "Hina AI";
+  const assistantLabel = session.rpCharacterName?.trim() || "Dione AI";
   const exportedAt = formatTime(new Date());
 
   const lines: string[] = [

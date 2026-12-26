@@ -46,10 +46,10 @@ export function ChessRoom({ board, messages, busy, suggestions, onMove, onSettin
         <button type="button" onClick={onNewGame} disabled={busy} className="mt-4 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-violet-500 disabled:opacity-50">Set up a new game</button>
       </section>}
 
-      <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/70" aria-label="Conversation with Hina during the chess game">
+      <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/70" aria-label="Conversation with Dione during the chess game">
         <header className="flex shrink-0 items-center gap-2.5 border-b border-zinc-200 px-3 py-2.5 dark:border-zinc-800 sm:px-4">
           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-300"><Sparkles className="h-4 w-4" /></span>
-          <div className="min-w-0 flex-1"><h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Hina</h2><p className="text-[10px] text-zinc-500">{busy ? "Thinking about the position" : "Here with you at the board"}</p></div>
+          <div className="min-w-0 flex-1"><h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Dione</h2><p className="text-[10px] text-zinc-500">{busy ? "Thinking about the position" : "Here with you at the board"}</p></div>
           {busy && <span className="flex items-center gap-1.5 text-[10px] text-violet-500"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-500" />Thinking</span>}
         </header>
 

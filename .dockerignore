@@ -6,6 +6,7 @@ node_modules
 venv
 data
 .hina-run
+.dione-run
 .hina-app.log
 *.log
 *.tsbuildinfo

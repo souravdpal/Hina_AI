@@ -1,10 +1,10 @@
-# Hina v6: maintainer and debugging guide
+# Dione maintainer and debugging guide
 
 Use this document to locate the code behind a feature, follow requests across the browser and server, and preserve project invariants while debugging or making changes. It describes the repository as it exists now. Source files and `skills/README.md` are authoritative if a path or behavior changes.
 
 ## 1. Product and runtime at a glance
 
-Hina is a self-hosted Next.js app. It provides a browser chat workspace, account sign-in, per-user settings, persistent chat history, five work modes, model tools, Python skills, image and web search, voice, role-play characters, chess, media playback, file workspaces, and an optional host PC bridge. It does not bundle an AI model. Users configure an OpenAI-compatible chat endpoint and may configure separate endpoints for other providers.
+Dione is a self-hosted Next.js app. It provides a browser chat workspace, account sign-in, per-user settings, persistent chat history, five work modes, model tools, Python skills, image and web search, voice, role-play characters, chess, media playback, file workspaces, and an optional host PC bridge. It does not bundle an AI model. Users configure an OpenAI-compatible chat endpoint and may configure separate endpoints for other providers.
 
 The Next app serves both the UI and server route handlers. Most feature requests follow this path:
 
@@ -98,7 +98,7 @@ Useful file groups:
 | Vision pipeline | `lib/ai/vision/` |
 | Authentication and persistence | `lib/auth/`, `lib/db.ts`, `lib/setting/settings.ts`, `lib/ai/memory.ts` |
 | Skills and bridge protocol | `skills/`, `lib/ai/skills/index.ts` |
-| Runtime and container | `hina.sh`, `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` |
+| Runtime and container | `Dione.sh`, `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore` |
 
 ## 5. HTTP API map
 
@@ -162,7 +162,11 @@ Update `interface/chat.ts`, server event producer, `components/chat/ai.ts` parse
 
 ## 8. Setup, operations, and local state
 
-The supported package scripts are `npm run dev`, `npm run build`, `npm run start`, and `npm run lint`. `hina.sh` accepts `dev`, `build`, `prod`, and `help`; it also accepts `hina.sh npm run build` as a build shortcut. `dev` and `prod` start an app plus a Cloudflare Quick Tunnel, require Node, npm, Python, and `cloudflared`, choose a free port, and create a local auth secret in `.env` when needed. `build` only requires Node and npm. `prod` creates a production build automatically when `.next/BUILD_ID` is missing.
+The package scripts are `npm run dev`, `npm run build`, `npm run start`, and `npm run lint`. Use these directly when you only need the local app. `npm run start` expects an existing production build.
+
+`Dione.sh` provides `dev`, `build`, `prod`, `status`, `logs`, and systemd service commands. The app runs locally without `cloudflared`; add `--tunnel` to `dev`, `prod`, or a service installation to enable the optional public Quick Tunnel. Both development and production choose a free port beginning with `HINA_PORT`, then `PORT`, then `3000`, unless `--port` is supplied. The launcher creates a strong `AUTH_SECRET` in `.env` if neither a valid `AUTH_SECRET` nor `JWT_SECRET` is present. `prod` builds automatically when `.next/BUILD_ID` is missing. Runtime logs and optional tunnel state are written to `.dione-run/`.
+
+Install a user service with `./Dione.sh service install` or a system service with `sudo ./Dione.sh service install --scope system --user <account>`. The production build must exist before service installation; run `./Dione.sh build` as the account that will run Dione. Service actions accept `--scope user|system`: `start`, `stop`, `restart`, `status`, `logs`, and `uninstall`. User services run under the current login manager; enable systemd lingering if they need to run without a login session. System services bind to localhost and run under the selected account.
 
 For direct local development:
 
@@ -177,19 +181,19 @@ npx prisma migrate deploy --schema prisma/schema.prisma
 npm run dev
 ```
 
-The production Docker entrypoint deploys Prisma migrations before starting Next. The image runs as the `node` user; persist `/app/data` and supply a strong `AUTH_SECRET` or `JWT_SECRET`. The image does not include a host home-directory mount. The manage-files feature may separately use Docker and `/api/workspace` for its per-conversation sandbox container.
+The production Docker entrypoint deploys Prisma migrations before starting Next when the database or migration marker requires it. The image runs as the `node` user; persist `/app/data` and supply a strong `AUTH_SECRET` or `JWT_SECRET`. The image does not include a host home-directory mount. The manage-files feature may separately use Docker and `/api/workspace` for its per-conversation workspace container.
 
 Useful environment values:
 
 | Variable | Use |
 | --- | --- |
 | `AUTH_SECRET`, `JWT_SECRET` | Sign and verify auth JWTs; use a strong secret outside local-only use |
-| `HINA_PORT` | Preferred first port for `hina.sh`; the runner finds a free port from there |
+| `HINA_PORT` | Preferred first port for `Dione.sh dev`; the launcher finds a free port from there |
 | `STOCKFISH_PATH` | Optional Stockfish executable path |
 | `PYTHON_EXECUTABLE` | Optional Python executable override for skill bridge |
 | `HINA_VISION_DB_PATH` | Optional separate path for the vision SQLite store |
 
-Provider API keys are normally configured per account in Settings, not as shared environment values. `.env`, `data/`, `.hina-run/`, `node_modules/`, `.next/`, `.venv/`, and logs are local/runtime state and must stay out of commits.
+Provider API keys are normally configured per account in Settings, not as shared environment values. `.env`, `data/`, `.dione-run/`, `node_modules/`, `.next/`, `.venv/`, and logs are local/runtime state and must stay out of commits.
 
 ## 9. Debugging and verification workflow
 

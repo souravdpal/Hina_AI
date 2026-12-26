@@ -215,7 +215,7 @@ function inferSubjectFromHistory(history: Array<{ role: "user" | "assistant"; co
     const properNounMatch = text.match(/\b([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’-]+){1,3})\b/);
     if (properNounMatch) {
       const phrase = properNounMatch[1].trim();
-      if (!/^(?:Show Me|Find Me|More Like|Hina AI|Hina Vision|New Conversation|Open The|Save The)$/i.test(phrase)) {
+      if (!/^(?:Show Me|Find Me|More Like|Dione AI|Dione Vision|New Conversation|Open The|Save The)$/i.test(phrase)) {
         return phrase;
       }
     }

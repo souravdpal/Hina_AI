@@ -20,7 +20,7 @@ RUN python3 -m venv /app/.venv \
 COPY . .
 RUN mkdir -p /app/data /app/.next/cache /host-project/app /host-project/components \
       /host-project/interface /host-project/lib /host-project/skills /host-project/public \
-      /host-project/prisma /host-project /app/.hina-run/tunnel-state \
+      /host-project/prisma /host-project /app/.dione-run \
     && touch /host-project/package.json /host-project/README.md /host-project/project.md \
       /host-project/requirements.txt /host-project/next.config.ts /host-project/tsconfig.json \
     && ./node_modules/.bin/prisma generate --schema prisma/schema.prisma \

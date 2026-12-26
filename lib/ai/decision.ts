@@ -94,7 +94,7 @@ export async function decideTurnCapabilities(input: {
           {
             role: "system",
             content: [
-              "You are a fast capability router for the Hina assistant.",
+              "You are a fast capability router for the Dione assistant.",
               "Return ONLY a valid JSON object (no markdown, no explanation) with fields:",
               '- "needsShell": boolean (true if Linux commands, Python execution, installing packages, testing zips/code, or data analysis helps)',
               '- "needsFiles": boolean (true if inspecting, editing, packaging, or exporting files helps)',

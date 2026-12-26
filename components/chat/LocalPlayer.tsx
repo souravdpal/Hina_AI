@@ -522,14 +522,14 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
               setNeedsReopen(true);
               return;
             }
-            throw new Error("The local player session ended before the stream was ready. Close it and ask Hina to reopen the video.");
+            throw new Error("The local player session ended before the stream was ready. Close it and ask Dione to reopen the video.");
           }
           if (retries >= 5) {
             if (sourceUrl) {
               setNeedsReopen(true);
               return;
             }
-            throw new Error("The local player could not check stream progress. Close it and ask Hina to reopen the video.");
+            throw new Error("The local player could not check stream progress. Close it and ask Dione to reopen the video.");
           }
           retries++;
           if (active) timer = setTimeout(poll, Math.min(2000, 500 * retries));
@@ -738,7 +738,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
         setMutedAutoplay(false);
         showOsd("Playing");
       } catch {
-        setError("The browser could not start this stream. Close it and ask Hina to reopen the video.");
+        setError("The browser could not start this stream. Close it and ask Dione to reopen the video.");
       }
     } else {
       video.pause();
@@ -1270,7 +1270,7 @@ export function LocalPlayer({ artifact }: { artifact: SkillGuiArtifact }) {
         }}
         onError={() => {
           if (!hlsRef.current && fallbackSource) {
-            setError("This video stream stopped responding. Close it to clean the cache, then ask Hina to reopen it.");
+            setError("This video stream stopped responding. Close it to clean the cache, then ask Dione to reopen it.");
           }
         }}
       />

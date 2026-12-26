@@ -3,7 +3,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ==========================================================================
-   Hina Design Tokens — Obsidian Glass (Dark) & Frost Glass (Light)
+   Dione Design Tokens — Obsidian Glass (Dark) & Frost Glass (Light)
    ========================================================================== */
 :root {
   --hina-bg: #f6f7fb;
@@ -265,7 +265,7 @@ body {
   }
 }
 
-/* Hina custom typography */
+/* Dione custom typography */
 :root {
   --hina-font-family: var(--font-geist-sans), system-ui, sans-serif;
   --hina-font-size: 15px;

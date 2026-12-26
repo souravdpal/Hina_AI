@@ -132,7 +132,7 @@ export function PcExplorerModal({ open, onClose, onAskAbout }: { open: boolean; 
                   <span className="truncate text-xs font-mono opacity-80">{selected.path}</span>
                   {onAskAbout && (
                     <button type="button" onClick={() => { onAskAbout(`Inspect this read-only local file and summarize it: ${selected.path}`); onClose(); }}
-                      className="hina-chip shrink-0 rounded-full px-3 py-1 text-[11px]">Ask Hina</button>
+                      className="hina-chip shrink-0 rounded-full px-3 py-1 text-[11px]">Ask Dione</button>
                   )}
                 </div>
                 <div className="min-h-0 flex-1 overflow-auto rounded-2xl bg-black/30 p-2 flex items-center justify-center">

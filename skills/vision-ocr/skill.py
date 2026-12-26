@@ -1,4 +1,4 @@
-"""Local OCR for image attachments explicitly passed by Hina's skill bridge."""
+"""Local OCR for image attachments explicitly passed by Dione's skill bridge."""
 
 import json
 import os
@@ -56,7 +56,7 @@ def _ocr_images(image_ids: list[str]) -> dict:
     except ImportError:
         return {
             "ok": False,
-            "error": "RapidOCR is not installed in Hina's Python environment. Install the project's requirements.txt.",
+            "error": "RapidOCR is not installed in Dione's Python environment. Install the project's requirements.txt.",
         }
     except Exception as error:
         return {"ok": False, "error": f"OCR failed: {type(error).__name__}: {str(error)[:300]}"}

@@ -362,7 +362,7 @@ export async function runSkillFunction(
   const sessionDirectory = skillId === "manage-files" || skillId === "youtube-learn" ? path.join(sessionBase, "sessions", safeSessionId) : "";
 
   // Each conversation gets a durable working copy. Never overwrite an existing
-  // session copy: Hina may already have edited it in an earlier turn.
+  // session copy: Dione may already have edited it in an earlier turn.
   if (skillId === "manage-files" && interactionOwnerId !== undefined && inputFiles.length) {
     try {
       const uploadsDirectory = path.join(sessionDirectory, "uploads");

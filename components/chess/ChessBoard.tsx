@@ -194,12 +194,12 @@ export function ChessBoard({ artifact, onMove, onSettingsChange, onNewGame, onSt
     <section className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-[#111821] text-zinc-100 shadow-sm dark:border-zinc-700/80" aria-label="Chess board">
       <header className="flex shrink-0 items-center gap-2 border-b border-white/10 px-3 py-2 sm:px-4">
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-violet-500/15 text-violet-300"><Swords className="h-4 w-4" /></span>
-        <div className="min-w-0"><h2 className="text-xs font-semibold sm:text-sm">Hina</h2><p className="text-[10px] text-zinc-400">Level {artifact.skillLevel ?? mood.level}/20 · Black {materialBalance < 0 ? `+${Math.abs(materialBalance)}` : materialBalance > 0 ? `−${materialBalance}` : "even"}</p></div>
-        <div className="ml-2 flex min-w-0 flex-1 items-center gap-1 text-lg leading-none text-zinc-300" aria-label="White pieces captured by Hina">{capturedWhite.map((piece, index) => <span key={`${piece}-${index}`} className="text-[15px]">{WHITE_CAPTURE_GLYPHS[piece]}</span>)}</div>
-        <span className={`hidden items-center gap-1.5 text-[10px] sm:inline-flex ${busy ? "text-violet-300" : ended ? "text-zinc-400" : "text-emerald-300"}`}><span className={`h-1.5 w-1.5 rounded-full ${busy ? "animate-pulse bg-violet-400" : ended ? "bg-zinc-500" : "bg-emerald-400"}`} />{busy ? "Hina thinking" : ended ? statusLabel : status === "Check" ? "Check" : isUserTurn ? "Your move" : "Hina to move"}</span>
+        <div className="min-w-0"><h2 className="text-xs font-semibold sm:text-sm">Dione</h2><p className="text-[10px] text-zinc-400">Level {artifact.skillLevel ?? mood.level}/20 · Black {materialBalance < 0 ? `+${Math.abs(materialBalance)}` : materialBalance > 0 ? `−${materialBalance}` : "even"}</p></div>
+        <div className="ml-2 flex min-w-0 flex-1 items-center gap-1 text-lg leading-none text-zinc-300" aria-label="White pieces captured by Dione">{capturedWhite.map((piece, index) => <span key={`${piece}-${index}`} className="text-[15px]">{WHITE_CAPTURE_GLYPHS[piece]}</span>)}</div>
+        <span className={`hidden items-center gap-1.5 text-[10px] sm:inline-flex ${busy ? "text-violet-300" : ended ? "text-zinc-400" : "text-emerald-300"}`}><span className={`h-1.5 w-1.5 rounded-full ${busy ? "animate-pulse bg-violet-400" : ended ? "bg-zinc-500" : "bg-emerald-400"}`} />{busy ? "Dione thinking" : ended ? statusLabel : status === "Check" ? "Check" : isUserTurn ? "Your move" : "Dione to move"}</span>
         <label className="relative flex shrink-0 items-center gap-1 text-[10px] text-zinc-400">
           <span className="hidden xl:inline">Mood</span>
-          <select value={mood.id} onChange={(event) => changeMood(event.target.value)} disabled={busy || ended} aria-label="Hina's chess mood" className="appearance-none rounded-lg border border-white/10 bg-[#1a2330] py-1.5 pl-2 pr-6 text-[10px] text-zinc-100 outline-none transition focus:border-violet-400/60 disabled:opacity-50">
+          <select value={mood.id} onChange={(event) => changeMood(event.target.value)} disabled={busy || ended} aria-label="Dione's chess mood" className="appearance-none rounded-lg border border-white/10 bg-[#1a2330] py-1.5 pl-2 pr-6 text-[10px] text-zinc-100 outline-none transition focus:border-violet-400/60 disabled:opacity-50">
             {MOODS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
           </select><ChevronDown className="pointer-events-none absolute right-1 h-3 w-3" />
         </label>
@@ -207,7 +207,7 @@ export function ChessBoard({ artifact, onMove, onSettingsChange, onNewGame, onSt
       </header>
 
       <div ref={boardViewportRef} className="relative flex min-h-0 flex-1 items-center justify-center gap-2 overflow-hidden p-0 sm:gap-3">
-        <div className="relative h-full w-3 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#171d28]" aria-label={`Evaluation ${artifact.evaluation || "0.0"}`} title={`Hina: ${artifact.evaluation || "0.0"}`}>
+        <div className="relative h-full w-3 shrink-0 overflow-hidden rounded-full border border-white/15 bg-[#171d28]" aria-label={`Evaluation ${artifact.evaluation || "0.0"}`} title={`Dione: ${artifact.evaluation || "0.0"}`}>
           <span className="absolute inset-x-0 bottom-0 rounded-full bg-[#f3f1e9] transition-[height] duration-300 ease-out" style={{ height: `${whiteShare * 100}%` }} />
           <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-90 whitespace-nowrap rounded bg-black/70 px-1 py-0.5 text-[9px] font-semibold text-white">{artifact.evaluation || "0.0"}</span>
         </div>
@@ -233,7 +233,7 @@ export function ChessBoard({ artifact, onMove, onSettingsChange, onNewGame, onSt
       </div>
 
       <footer className="shrink-0 border-t border-white/10">
-        {artifact.engineError && <div className="flex items-center justify-between gap-2 px-3 pt-1.5 text-[10px] text-rose-300"><span className="truncate">{artifact.engineError}</span>{onRetryEngine && <button type="button" onClick={onRetryEngine} disabled={busy} className="shrink-0 rounded-md bg-violet-500/15 px-2 py-1 text-violet-200 hover:bg-violet-500/25">Retry Hina</button>}</div>}
+        {artifact.engineError && <div className="flex items-center justify-between gap-2 px-3 pt-1.5 text-[10px] text-rose-300"><span className="truncate">{artifact.engineError}</span>{onRetryEngine && <button type="button" onClick={onRetryEngine} disabled={busy} className="shrink-0 rounded-md bg-violet-500/15 px-2 py-1 text-violet-200 hover:bg-violet-500/25">Retry Dione</button>}</div>}
         <div className="flex min-h-7 items-center gap-2 overflow-hidden px-3 py-1 text-[10px] text-zinc-400"><span className="shrink-0 text-[9px] font-semibold uppercase tracking-wider text-zinc-500">Moves</span><div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto whitespace-nowrap text-zinc-300 chat-scroll">{notation.length ? notation.map((move, index) => <span key={`${index}-${move}`} className={index === notation.length - 1 ? "font-semibold text-amber-200" : "text-zinc-400"}>{move}</span>) : <span className="text-zinc-500">Starting position</span>}</div><span className="hidden shrink-0 text-zinc-500 sm:inline">{statusLabel}</span></div>
         <div className="flex min-h-10 items-center gap-2 border-t border-white/5 px-3 py-1.5 pl-12 sm:px-4 sm:pl-12">
           <div className="min-w-0"><p className="truncate text-xs font-semibold text-zinc-100">{playerName}</p><p className="text-[9px] text-zinc-500">White · {materialBalance > 0 ? `+${materialBalance} material` : materialBalance < 0 ? `${materialBalance} material` : "material even"}</p></div>

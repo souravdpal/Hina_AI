@@ -215,7 +215,7 @@ export async function searchForUser(
     return {
       query: session.query,
       kind: "images",
-      provider: session.provider || "Hina Vision",
+      provider: session.provider || "Dione Vision",
       searchId: session.id,
       page: session.page,
       hasMore: session.hasMore,
@@ -309,7 +309,7 @@ export async function searchWebWithImages(
   const targetImageLimit = imageLimit ?? requestedImageCount(imageQuery) ?? 8;
   events?.onImageSearch?.();
 
-  // Run web search AND Hina Vision image search concurrently
+  // Run web search AND Dione Vision image search concurrently
   const [webOutcome, imgOutcome] = await Promise.allSettled([
     searchForUser(userId, query, "web"),
     searchForUser(userId, imageQuery, "images", targetImageLimit, visionOptions),
